@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "dev.yureru.yureru"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
