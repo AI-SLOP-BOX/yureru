@@ -7,7 +7,7 @@ List<String> splitCreatorNames(String? credit) {
         RegExp(
           // A slash is valid in creator names (for example, band/project
           // names), so only split on explicit collaboration separators.
-          r'\s*(?:,|，|、|・|&|＆|×|\+|\bfeat\.?|\bft\.?|\bwith\b|\band\b)\s*',
+          r'\s*(?:,|，|、|・|&|＆|×|\+|\s+/\s+|\bfeat\.?|\bft\.?|\bwith\b|\band\b)\s*',
           caseSensitive: false,
         ),
       )
@@ -23,3 +23,17 @@ List<String> splitCreatorNames(String? credit) {
 /// Presents co-creator credits with a compact middle-dot separator.
 String formatCreatorNames(String? credit) =>
     splitCreatorNames(credit).join('・');
+
+/// Distinct names already used in creator credits, preserving their first
+/// display spelling and library order.
+List<String> uniqueCreatorNames(Iterable<String?> credits) {
+  final names = <String>[];
+  final seen = <String>{};
+  for (final credit in credits) {
+    for (final name in splitCreatorNames(credit)) {
+      final key = name.trim().toLowerCase();
+      if (key.isNotEmpty && seen.add(key)) names.add(name.trim());
+    }
+  }
+  return names;
+}

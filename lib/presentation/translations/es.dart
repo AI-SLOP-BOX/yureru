@@ -12,7 +12,7 @@ const Map<String, String> esBase = {
   'temporary_playback': 'Reproducción temporal • No guardado',
   'app_title': 'Yureru',
   'library': 'Biblioteca',
-  'all_videos': 'Canciones',
+  'all_videos': 'Videos',
   'playlists': 'Listas de reproducción',
   'settings': 'Ajustes',
   'new_playlist': 'Nueva lista',
@@ -68,7 +68,10 @@ const Map<String, String> esBase = {
   'default_media_player': 'Reproductor multimedia predeterminado',
   'default_media_player_desc': 'Solo para archivos de audio y vídeo',
   'set_default_media_player': 'Usar Yureru como reproductor predeterminado',
-  'default_media_player_set': 'Se actualizó el reproductor predeterminado',
+  'default_media_player_set':
+      'Yureru es el reproductor predeterminado para {assigned} formatos. {kept} conservan su aplicación actual',
+  'default_media_player_unchanged':
+      'No se cambiaron las aplicaciones predeterminadas',
   'default_media_player_failed': 'No se pudo actualizar: {error}',
 };
 
@@ -200,6 +203,7 @@ const Map<String, String> esFeature = {
   'image_priority_by_screen': 'Según pantalla',
   'image_priority_artwork': 'Carátula',
   'image_priority_thumbnail': 'Miniatura',
+  'image_priority_follow_player': 'Modo del reproductor',
   'image_priority_home': 'Inicio',
   'image_priority_playlists': 'Listas de reproducción',
   'image_priority_albums': 'Álbumes',
@@ -310,6 +314,7 @@ const Map<String, String> esExtra = {
       'Esta lista está vacía\nElige Añadir vídeos en el menú para agregarlos desde tu biblioteca',
   'no_playlist_matches': 'No hay vídeos que coincidan con “{query}”',
   'add_from_library': 'Añadir desde la biblioteca',
+  'add_another_playlist_copy': 'Añadir otra copia a la lista',
   'video': 'Vídeo',
   'added_media_title': 'Se añadió “{title}”',
   'add_videos': 'Añadir vídeos',
@@ -340,6 +345,9 @@ const Map<String, String> esLibrary = {
   'select_all': 'Seleccionar todo lo visible',
   'clear_selection': 'Quitar selección',
   'select_multiple': 'Selección múltiple',
+  'selection_shortcuts':
+      'Mayús-clic: Seleccionar rango · Esc: Quitar selección',
+  'selection_all_shortcut': '⌘A / Ctrl+A: Seleccionar toda esta lista',
   'bulk_edit_creator': 'Editar artistas en lote',
   'no_media': 'No hay archivos multimedia en la biblioteca',
   'search_media': 'Buscar títulos y artistas',

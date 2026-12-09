@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app_state.dart';
 import '../i18n.dart';
 import '../theme.dart';
+import '../widgets/semantics_safe_slider.dart';
 
 class AppearanceColorsScreen extends ConsumerWidget {
   const AppearanceColorsScreen({super.key});
@@ -202,6 +203,7 @@ class AppearanceColorsScreen extends ConsumerWidget {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setState) => AlertDialog(
+          scrollable: true,
           title: Text(title),
           content: SizedBox(
             width: 360,
@@ -395,12 +397,14 @@ class _ColorSlider extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Text(label),
-      Slider(
-        value: value.clamp(min, max).toDouble(),
-        min: min,
-        max: max,
-        activeColor: color,
-        onChanged: onChanged,
+      semanticsSafeSlider(
+        Slider(
+          value: value.clamp(min, max).toDouble(),
+          min: min,
+          max: max,
+          activeColor: color,
+          onChanged: onChanged,
+        ),
       ),
     ],
   );

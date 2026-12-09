@@ -75,7 +75,7 @@ void main() {
           .first
           .controller!
           .text,
-      '0:11.00',
+      '0:11.000',
     );
     await tester.tap(find.byTooltip('Seek to this time').first);
     expect(engine.seeks.single, const Duration(seconds: 11));
@@ -128,9 +128,54 @@ void main() {
     await tester.pump();
     final timestampField = tester.widget<TextField>(
       find.byWidgetPredicate(
-        (widget) => widget is TextField && widget.controller?.text == '0:15.00',
+        (widget) =>
+            widget is TextField && widget.controller?.text == '0:15.000',
       ),
     );
-    expect(timestampField.controller!.text, '0:15.00');
+    expect(timestampField.controller!.text, '0:15.000');
+  });
+
+  testWidgets('video can be paused and resumed from the lyrics editor', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final engine = FakePlaybackEngine();
+    engine.snap = const PlaybackSnapshot(
+      position: Duration.zero,
+      duration: Duration(seconds: 100),
+      isPlaying: true,
+      initialized: true,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: yureruLightTheme(),
+          home: Scaffold(
+            body: LyricsEditorDialog(
+              media: MediaItem(
+                id: 'video-track',
+                title: 'Video track',
+                localPath: '/videos/track.mp4',
+              ),
+              engine: engine,
+              initialText: '[00:12.34]Line',
+              inline: true,
+              onCancel: () {},
+              onSaved: (_) async {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final toggle = find.byKey(const ValueKey('lyrics-editor-video-toggle'));
+    expect(toggle, findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(engine.pauseCalls, 1);
   });
 }

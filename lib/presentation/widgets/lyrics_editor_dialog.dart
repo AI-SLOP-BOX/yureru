@@ -3,8 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:ffmpeg_kit_flutter_new_full/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new_full/return_code.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -34,13 +34,14 @@ class LyricsEditorDialog extends ConsumerStatefulWidget {
     this.inline = false,
     this.advancedLrcTools = false,
     this.fullScreen = false,
+    this.immersive = false,
     this.onCancel,
   });
 
   final MediaItem media;
   final PlaybackEngine engine;
   final String initialText;
-  final Future<void> Function(String path) onSaved;
+  final Future<void> Function(String? path) onSaved;
   final Future<void> Function(String path)? onDraftSaved;
   final Future<void> Function()? onFinalized;
   final PlayerViewMode viewMode;
@@ -48,6 +49,7 @@ class LyricsEditorDialog extends ConsumerStatefulWidget {
   final bool inline;
   final bool advancedLrcTools;
   final bool fullScreen;
+  final bool immersive;
   final VoidCallback? onCancel;
 
   @override
@@ -730,15 +732,41 @@ class _LyricsEditorDialogState extends ConsumerState<LyricsEditorDialog> {
     return path;
   }
 
+  bool get _isEditorLyricsEmpty => _synchronized
+      ? _rows.every((row) => row.lyric.text.trim().isEmpty)
+      : _plainText.text.trim().isEmpty;
+
+  double _actualLyricsFontSize(
+    BuildContext context, {
+    required bool active,
+    bool plain = false,
+  }) {
+    if (widget.immersive) return plain ? 34 : (active ? 36 : 28);
+    final phone = MediaQuery.sizeOf(context).width < 600;
+    if (plain) return phone ? 22 : 18;
+    return phone ? (active ? 26 : 19) : (active ? 22 : 16);
+  }
+
+  TextStyle _lyricsLineInputStyle(BuildContext context, int index) {
+    final selected = index == _selectedRowIndex;
+    return TextStyle(
+      fontSize: _actualLyricsFontSize(context, active: selected),
+      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+    );
+  }
+
   Future<void> _save() async {
     setState(() => _saving = true);
     try {
-      final path = await _writeLyricsFile(allowUnstampedLines: true);
-      if (path == null) {
+      final isEmpty = _isEditorLyricsEmpty;
+      final path = isEmpty
+          ? null
+          : await _writeLyricsFile(allowUnstampedLines: true);
+      if (!isEmpty && path == null) {
         if (mounted) setState(() => _saving = false);
         return;
       }
-      await widget.onSaved(path);
+      await widget.onSaved(isEmpty ? '' : path);
       if (!mounted) return;
       _savedDraftFingerprint = _draftFingerprint();
       if (widget.inline) {
@@ -1155,6 +1183,10 @@ class _LyricsEditorDialogState extends ConsumerState<LyricsEditorDialog> {
                                         ),
                                         controller: row.lyric,
                                         focusNode: row.focusNode,
+                                        style: _lyricsLineInputStyle(
+                                          context,
+                                          index,
+                                        ),
                                         textInputAction: TextInputAction.next,
                                         onChanged: (value) =>
                                             _splitInsertedNewlines(
@@ -1201,7 +1233,14 @@ class _LyricsEditorDialogState extends ConsumerState<LyricsEditorDialog> {
                             minLines: null,
                             maxLines: null,
                             textAlignVertical: TextAlignVertical.top,
-                            style: const TextStyle(fontSize: 20, height: 1.5),
+                            style: TextStyle(
+                              fontSize: _actualLyricsFontSize(
+                                context,
+                                active: false,
+                                plain: true,
+                              ),
+                              height: 1.6,
+                            ),
                             decoration: InputDecoration(
                               hintText: ref.tr('lyrics_editor_line_hint'),
                               border: OutlineInputBorder(
@@ -1602,6 +1641,29 @@ class _LyricsEditorDialogState extends ConsumerState<LyricsEditorDialog> {
                     ],
                   ),
                 ),
+                if (isVideoPath(widget.media.localPath))
+                  StreamBuilder<PlaybackSnapshot>(
+                    stream: widget.engine.snapshots,
+                    initialData: widget.engine.snapshot,
+                    builder: (context, snapshot) {
+                      final isPlaying =
+                          (snapshot.data ?? widget.engine.snapshot).isPlaying;
+                      return IconButton(
+                        key: const ValueKey('lyrics-editor-video-toggle'),
+                        tooltip: ref.tr(isPlaying ? 'pause' : 'play'),
+                        onPressed: () => unawaited(
+                          isPlaying
+                              ? widget.engine.pause()
+                              : widget.engine.play(),
+                        ),
+                        icon: Icon(
+                          isPlaying
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                        ),
+                      );
+                    },
+                  ),
                 if (widget.onDraftSaved != null)
                   IconButton(
                     key: const ValueKey('lyrics-editor-save-draft'),
@@ -2527,6 +2589,10 @@ class _LyricsEditorDialogState extends ConsumerState<LyricsEditorDialog> {
                                         ),
                                         controller: row.lyric,
                                         focusNode: row.focusNode,
+                                        style: _lyricsLineInputStyle(
+                                          context,
+                                          index,
+                                        ),
                                         textInputAction: TextInputAction.next,
                                         onChanged: (value) =>
                                             _splitInsertedNewlines(
@@ -2573,9 +2639,13 @@ class _LyricsEditorDialogState extends ConsumerState<LyricsEditorDialog> {
                               maxLines: 8,
                               scrollPhysics: const ClampingScrollPhysics(),
                               textAlignVertical: TextAlignVertical.top,
-                              style: const TextStyle(
-                                fontSize: 19,
-                                height: 1.45,
+                              style: TextStyle(
+                                fontSize: _actualLyricsFontSize(
+                                  context,
+                                  active: false,
+                                  plain: true,
+                                ),
+                                height: 1.6,
                               ),
                               decoration: InputDecoration(
                                 hintText: ref.tr('lyrics_editor_line_hint'),

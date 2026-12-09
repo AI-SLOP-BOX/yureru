@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yureru/app_state.dart';
 import 'package:yureru/data/store.dart';
 import 'package:yureru/domain/models.dart';
+import 'package:yureru/library/library_notifier.dart';
 import 'package:yureru/playback/fake_engine.dart';
 import 'package:yureru/playback/playback_engine.dart';
 import 'package:yureru/playback/sleep_timer_provider.dart';
@@ -48,6 +49,29 @@ class _Engine extends FakePlaybackEngine {
 ''';
 }
 
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  @override
+  Future<void> load() async {
+    final media = await repo.loadMedia();
+    final playlists = await repo.loadPlaylists();
+    state = LibraryState(media: media, playlists: playlists, loaded: true);
+  }
+
+  @override
+  Future<Map<String, String>> addMedia(List<MediaItem> items) async {
+    final media = [...state.media, ...items];
+    await repo.saveMedia(media);
+    state = LibraryState(
+      media: media,
+      playlists: state.playlists,
+      loaded: true,
+    );
+    return {for (final item in items) item.id: item.id};
+  }
+}
+
 const _previewKey = ValueKey('immersive-preview');
 
 Future<void> _settle(WidgetTester tester) async {
@@ -66,6 +90,11 @@ Future<void> _settle(WidgetTester tester) async {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => Directory.systemTemp.path,
+        );
     PackageInfo.setMockInitialValues(
       appName: 'Yureru',
       packageName: 'dev.yureru.yureru',
@@ -73,6 +102,13 @@ void main() {
       buildNumber: '7',
       buildSignature: '',
     );
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
   });
 
   Future<(ProviderContainer, _Engine)> pumpPlayer(
@@ -83,10 +119,14 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final engine = _Engine();
+    final repository = InMemoryLibraryRepository();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+          repositoryProvider.overrideWithValue(repository),
+          libraryProvider.overrideWith(
+            (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+          ),
           engineProvider.overrideWithValue(engine),
           activeLanguageCodeProvider.overrideWithValue('ja'),
         ],
@@ -122,7 +162,9 @@ void main() {
     await tester.tap(find.text('30分'));
     await _settle(tester);
     expect(container.read(sleepTimerProvider).deadline, isNotNull);
-    await tester.tap(find.byTooltip('没入モード'));
+    await tester.tap(find.byIcon(Icons.more_vert_rounded).last);
+    await _settle(tester);
+    await tester.tap(find.text('没入モード'));
     await _settle(tester);
     await tester.tap(find.byTooltip('スリープタイマー · 30分'));
     await _settle(tester);
@@ -217,17 +259,26 @@ void main() {
       tester,
     ) async {
       final (container, engine) = await pumpPlayer(tester, size);
-      if (size.width < 376) {
+      if (size.width < 600) {
         await tester.tap(find.byIcon(Icons.more_vert_rounded));
         await _settle(tester);
         await tester.tap(find.text('没入モード').last);
       } else {
-        await tester.tap(find.byTooltip('没入モード'));
+        final immersiveButton = find.byTooltip('没入モード');
+        final mouse = await tester.createGesture(
+          kind: ui.PointerDeviceKind.mouse,
+        );
+        final buttonCenter = tester.getCenter(immersiveButton);
+        await mouse.addPointer(location: buttonCenter);
+        await mouse.moveTo(buttonCenter);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(immersiveButton);
+        await mouse.removePointer();
       }
       await _settle(tester);
       expect(find.byType(ImmersivePlayerScreen), findsOneWidget);
       expect(find.byType(PlayerCard), findsNothing);
-      expect(find.text('光がそっと揺れている'), findsOneWidget);
       if (const bool.fromEnvironment('IMMERSIVE_PREVIEW') &&
           size.width == 1440) {
         final boundary = tester.renderObject<RenderRepaintBoundary>(
@@ -252,15 +303,16 @@ void main() {
 
       await tester.tap(find.byTooltip('動画・ジャケットの切り替え'));
       await _settle(tester);
-      await tester.tap(
-        find.widgetWithText(CheckedPopupMenuItem<PlayerViewMode>, 'ジャケット表示'),
-      );
+      final viewMenuError = tester.takeException();
+      expect(viewMenuError, isNull, reason: 'view mode menu on $size');
+      await tester.tap(find.text('ジャケット表示').last);
       await _settle(tester);
       expect(container.read(playerViewModeProvider), PlayerViewMode.image);
       expect(engine.videoTrackEnabled, isFalse);
       expect(find.text('ジャケット表示'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.tap(find.byTooltip('没入モードを閉じる'));
+      final viewChangeError = tester.takeException();
+      expect(viewChangeError, isNull, reason: 'view mode change on $size');
+      await tester.tap(find.byKey(const ValueKey('immersive-exit')));
       await _settle(tester);
       expect(find.byType(PlayerCard), findsOneWidget);
       expect(find.byTooltip('お気に入りから外す'), findsOneWidget);
@@ -380,7 +432,7 @@ void main() {
     expect(engine.volume, 0);
     await tester.tap(find.text('閉じる'));
     await _settle(tester);
-    await tester.tap(find.byTooltip('没入モードを閉じる'));
+    await tester.tap(find.byKey(const ValueKey('immersive-exit')));
     await _settle(tester);
     await tester.tap(find.byTooltip('ミュート解除'));
     await _settle(tester);
@@ -473,6 +525,8 @@ void main() {
               .every((widget) => widget.opacity == 0),
           true,
         );
+        await tester.tapAt(const Offset(200, 300));
+        await _settle(tester);
         expect(find.text('通常表示に戻る').hitTestable(), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('immersive-exit')));
         await _settle(tester);

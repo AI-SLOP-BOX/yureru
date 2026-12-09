@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app_state.dart';
 import '../../domain/models.dart';
 import '../layout_metrics.dart';
+import '../selection_range.dart';
 import '../theme.dart';
 import 'app_svg_icon.dart';
 import 'duration_text.dart';
@@ -19,6 +20,9 @@ class MediaShelf extends StatelessWidget {
     this.onSeeAll,
     this.enableTrackActions = false,
     required this.seeAllLabel,
+    this.selectionMode = false,
+    this.selectedIds = const <String>{},
+    this.onToggle,
   });
   final String title;
   final List<MediaItem> items;
@@ -26,6 +30,9 @@ class MediaShelf extends StatelessWidget {
   final VoidCallback? onSeeAll;
   final String seeAllLabel;
   final bool enableTrackActions;
+  final bool selectionMode;
+  final Set<String> selectedIds;
+  final ValueChanged<String>? onToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -88,8 +95,14 @@ class MediaShelf extends StatelessWidget {
                   key: ValueKey(visible[index].id),
                   media: visible[index],
                   width: cardWidth,
-                  onTap: () => onPlay(visible[index]),
+                  onTap: () =>
+                      selectionMode ||
+                          (isShiftSelectionPressed && onToggle != null)
+                      ? onToggle?.call(visible[index].id)
+                      : onPlay(visible[index]),
                   enableTrackActions: enableTrackActions,
+                  selectionMode: selectionMode,
+                  selected: selectedIds.contains(visible[index].id),
                 ),
               ),
             ),
@@ -106,6 +119,8 @@ class _MediaShelfCard extends ConsumerStatefulWidget {
   final VoidCallback onTap;
   final double width;
   final bool enableTrackActions;
+  final bool selectionMode;
+  final bool selected;
 
   const _MediaShelfCard({
     super.key,
@@ -113,6 +128,8 @@ class _MediaShelfCard extends ConsumerStatefulWidget {
     required this.onTap,
     required this.width,
     required this.enableTrackActions,
+    this.selectionMode = false,
+    this.selected = false,
   });
 
   @override
@@ -180,6 +197,22 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
+                      if (widget.selectionMode)
+                        Positioned(
+                          top: 6,
+                          left: 6,
+                          child: IgnorePointer(
+                            child: Checkbox(
+                              value: widget.selected,
+                              onChanged: null,
+                              visualDensity: VisualDensity.compact,
+                              side: const BorderSide(color: Colors.white),
+                              fillColor: WidgetStateProperty.all(
+                                Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                          ),
+                        ),
                       ThumbImage(
                         seed: m.id,
                         mediaId: m.id,
@@ -282,7 +315,41 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
         ),
       ),
     );
-    if (!widget.enableTrackActions) return card;
-    return TrackContextMenuRegion(ref: ref, media: m, child: card);
+    final draggable = Draggable<List<String>>(
+      data: [m.id],
+      feedback: Material(
+        color: themeCard(context),
+        borderRadius: BorderRadius.circular(10),
+        elevation: 8,
+        child: SizedBox(
+          width: 210,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              children: [
+                ThumbImage(
+                  seed: m.id,
+                  mediaId: m.id,
+                  localPath: m.localPath,
+                  size: 42,
+                  radius: 6,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    displayTitle(m.title),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      child: card,
+    );
+    if (!widget.enableTrackActions) return draggable;
+    return TrackContextMenuRegion(ref: ref, media: m, child: draggable);
   }
 }

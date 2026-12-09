@@ -6,6 +6,20 @@ import 'playback_engine.dart';
 
 /// Test double: no media_kit involved. Drives controller logic unit tests.
 class FakePlaybackEngine implements PlaybackEngine {
+  @override
+  bool get supportsSubtitleTracks => false;
+  @override
+  Stream<List<PlaybackSubtitleTrack>> get subtitleTracksStream =>
+      const Stream.empty();
+  @override
+  List<PlaybackSubtitleTrack> get subtitleTracks => const [];
+  @override
+  Future<void> enableSubtitleTracks() async {}
+  @override
+  Future<void> selectSubtitleTrack(String? id) async {}
+  @override
+  Future<void> openSubtitleTrack(String path) async {}
+
   PlaybackSource? loaded;
   int playCalls = 0, pauseCalls = 0;
   List<Duration> seeks = [];
@@ -116,6 +130,30 @@ class FakePlaybackEngine implements PlaybackEngine {
   }
 
   @override
+  void beginDetachedPictureInPicture() {}
+
+  @override
+  void updateDetachedPictureInPicture({
+    required Duration position,
+    required Duration duration,
+    required bool isPlaying,
+    bool completed = false,
+  }) {}
+
+  @override
+  void setDetachedPictureInPictureSeekHandler(
+    Future<void> Function(Duration position)? handler,
+  ) {}
+
+  @override
+  void setDetachedPictureInPicturePlaybackHandler(
+    Future<void> Function(bool playing)? handler,
+  ) {}
+
+  @override
+  Future<void> endDetachedPictureInPicture() async {}
+
+  @override
   Future<void> setVideoOutputSize({int? width, int? height}) async {}
 
   @override
@@ -126,6 +164,12 @@ class FakePlaybackEngine implements PlaybackEngine {
 
   @override
   bool get supportsVolumeNormalization => false;
+
+  @override
+  bool get supportsEqualizer => false;
+
+  @override
+  Future<void> setEqualizerGains(List<double> gains) async {}
 
   @override
   Future<void> setVolumeNormalizationEnabled(bool enabled) async {}
@@ -147,10 +191,17 @@ class FakePlaybackEngine implements PlaybackEngine {
   Stream<void> get completedStream => _completed.stream;
   @override
   PlaybackSnapshot get snapshot => snap;
+
+  @override
+  Future<PlaybackSnapshot> readCurrentSnapshot() async => snapshot;
   @override
   Stream<PlaybackSnapshot> get snapshots => Stream.value(snap);
   @override
   double? get videoAspectRatio => null;
+  @override
+  Size? get videoSize => null;
+  @override
+  Future<Size?> readVideoSize() async => videoSize;
   @override
   Widget buildVideoView({Key? key, BoxFit fit = BoxFit.contain}) =>
       Container(key: key);

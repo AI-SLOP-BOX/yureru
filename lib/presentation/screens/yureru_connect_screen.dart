@@ -7,8 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../app_state.dart';
+import '../../data/importer.dart';
 import '../../domain/models.dart';
 import '../../playback/playback_controller.dart';
 import '../../server/yureru_lan_server.dart';
@@ -16,7 +18,110 @@ import '../i18n.dart';
 import '../widgets/thumb_image.dart';
 
 final yureruLanServerProvider = Provider<YureruLanServer>((ref) {
-  final server = YureruLanServer(() => ref.read(libraryProvider));
+  final server = YureruLanServer(
+    () => ref.read(libraryProvider),
+    remoteState: (requestUri) {
+      final library = ref.read(libraryProvider);
+      final queue = ref.read(queueProvider);
+      final snapshot = ref.read(engineProvider).snapshot;
+      final current = queue.currentId == null
+          ? null
+          : library.byId(queue.currentId!);
+      final code = requestUri.queryParameters['code'] ?? '';
+      Uri? imageUrl(MediaItem? item) {
+        if (item == null ||
+            (item.artworkPath == null && item.thumbnailPath == null)) {
+          return null;
+        }
+        return requestUri.replace(
+          path: '/api/v1/media/${Uri.encodeComponent(item.id)}/image',
+          queryParameters: {'code': code, 'type': 'artwork'},
+        );
+      }
+
+      return {
+        'current': current == null
+            ? null
+            : {
+                'id': current.id,
+                'title': current.title,
+                'artist': current.artist,
+                'artworkUrl': imageUrl(current)?.toString(),
+              },
+        'positionMs': snapshot.position.inMilliseconds,
+        'durationMs': snapshot.duration.inMilliseconds,
+        'playing': snapshot.isPlaying,
+        'volume': ref.read(volumeProvider),
+        'shuffle': queue.shuffle,
+        'repeat': queue.repeat,
+        'playlists': [
+          for (final playlist in library.playlists)
+            {'id': playlist.id, 'name': playlist.name},
+        ],
+      };
+    },
+    remoteCommand: (command) async {
+      final controller = ref.read(playbackControllerProvider);
+      final queue = ref.read(queueProvider.notifier);
+      final type = command['type'];
+      if (type == 'player.toggle') {
+        await controller.toggle();
+      } else if (type == 'player.play') {
+        if (!controller.engine.snapshot.isPlaying) await controller.toggle();
+      } else if (type == 'player.pause') {
+        if (controller.engine.snapshot.isPlaying) await controller.toggle();
+      } else if (type == 'player.next') {
+        await controller.playNext();
+      } else if (type == 'player.previous') {
+        queue.previous();
+        await controller.openCurrent();
+      } else if (type == 'player.seek') {
+        final ms = command['positionMs'];
+        if (ms is num && ms.isFinite && ms >= 0) {
+          final duration = controller.engine.snapshot.duration;
+          var position = Duration(milliseconds: ms.round());
+          if (duration > Duration.zero && position > duration) {
+            position = duration;
+          }
+          await controller.seekTo(position);
+        }
+      } else if (type == 'player.volume') {
+        final value = command['value'];
+        if (value is num && value.isFinite) {
+          await controller.setVolume(value.toDouble());
+        }
+      } else if (type == 'player.shuffle') {
+        final enabled = command['enabled'];
+        if (enabled is bool && enabled != ref.read(queueProvider).shuffle) {
+          queue.toggleShuffle();
+        }
+      } else if (type == 'player.repeat') {
+        final mode = command['mode'];
+        if (mode is String && {'all', 'one', 'off'}.contains(mode)) {
+          queue.setRepeat(mode);
+        }
+      } else if (type == 'queue.start') {
+        final rawIds = command['mediaIds'];
+        if (rawIds is! List) return;
+        final library = ref.read(libraryProvider);
+        final ids = rawIds
+            .whereType<String>()
+            .where((id) {
+              final item = library.byId(id);
+              return item != null && !item.isTemporary;
+            })
+            .take(500)
+            .toList(growable: false);
+        if (ids.isEmpty) return;
+        queue.start(ids, shuffle: false);
+        final startIndex = command['startIndex'];
+        if (startIndex is num && startIndex.isFinite) {
+          queue.jumpTo(startIndex.toInt());
+        }
+        await controller.openCurrent();
+      }
+    },
+  );
   ref.onDispose(() => unawaited(server.stop()));
   return server;
 });
@@ -40,6 +145,8 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
   final _httpClient = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8);
   List<MediaItem> _remoteMedia = const [];
+  final Map<String, String> _remoteFileNames = {};
+  final Map<String, Map<String, dynamic>> _remoteMetadata = {};
   List<YureruDiscoveredServer> _discoveredServers = const [];
   String? _accessKey;
   String? _pairingCode;
@@ -49,6 +156,8 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
   bool _discovering = false;
   bool _hasDiscovered = false;
   bool _serverRunning = false;
+  String? _transferringMediaId;
+  double? _transferProgress;
 
   @override
   void initState() {
@@ -209,6 +318,13 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
         final id = entry['id'];
         final streamUrl = entry['streamUrl'];
         if (id is! String || streamUrl is! String) continue;
+        final fileName = entry['fileName'];
+        if (fileName is String && fileName.trim().isNotEmpty) {
+          _remoteFileNames['remote:${base.host}:$id'] = fileName;
+        }
+        _remoteMetadata['remote:${base.host}:$id'] = Map<String, dynamic>.from(
+          entry,
+        );
         media.add(
           MediaItem(
             id: 'remote:${base.host}:$id',
@@ -256,6 +372,245 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
     if (index >= 0) ref.read(queueProvider.notifier).jumpTo(index);
     showPlayerView(ref);
     unawaited(ref.read(playbackControllerProvider).openCurrent());
+  }
+
+  Future<void> _transferRemoteVideo(MediaItem item) async {
+    final uri = Uri.tryParse(item.localPath);
+    if (uri == null || !uri.hasAuthority) return;
+    final fileName = _remoteFileNames[item.id] ?? '${item.title}.mp4';
+    final safeName = fileName.split(RegExp(r'[/\\]')).last;
+    final tempDir = await getTemporaryDirectory();
+    final tempFile = File(
+      '${tempDir.path}/yureru-transfer-${DateTime.now().microsecondsSinceEpoch}-$safeName',
+    );
+    String? importedFilePath;
+    final downloadedResources = <String, String>{};
+    var registrationHandled = false;
+    if (mounted) {
+      setState(() {
+        _transferringMediaId = item.id;
+        _transferProgress = 0;
+        _error = null;
+      });
+    }
+    try {
+      final request = await _httpClient
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 15));
+      final response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException('HTTP ${response.statusCode}');
+      }
+      final totalBytes = response.contentLength;
+      var receivedBytes = 0;
+      final sink = tempFile.openWrite();
+      try {
+        await for (final chunk in response) {
+          sink.add(chunk);
+          receivedBytes += chunk.length;
+          if (mounted && totalBytes > 0) {
+            setState(() {
+              _transferProgress = (receivedBytes / totalBytes).clamp(0, 1);
+            });
+          }
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      final imported = await VideoImporter().importDownloadedFile(
+        tempFile.path,
+      );
+      if (imported == null) {
+        throw const FormatException('Unsupported video file.');
+      }
+      importedFilePath = imported.localPath;
+      final metadata = _remoteMetadata[item.id] ?? const <String, dynamic>{};
+      final resourceUrls = metadata['resources'];
+      final resourceNames = metadata['resourceNames'];
+      if (resourceUrls is Map && resourceNames is Map) {
+        final support = await getApplicationSupportDirectory();
+        for (final entry in resourceUrls.entries) {
+          final kind = entry.key;
+          final rawUrl = entry.value;
+          if (kind is! String || rawUrl is! String || rawUrl.isEmpty) continue;
+          final rawName = resourceNames[kind];
+          final originalName = rawName is String ? rawName : '$kind.bin';
+          final resourceName = originalName.split(RegExp(r'[/\\]')).last;
+          final isSubtitle = kind.startsWith('subtitle_');
+          final directoryName = switch (kind) {
+            'artwork' => 'yureru_artwork',
+            'thumbnail' => 'yureru_thumbnails',
+            'lyrics' ||
+            'translatedLyrics' ||
+            'videoLyrics' ||
+            'artworkLyrics' => 'yureru_lyrics',
+            'artworkAudio' => 'yureru_audio_sources/${imported.id}',
+            _ => null,
+          };
+          if (!isSubtitle && directoryName == null) continue;
+          final directory = isSubtitle
+              ? File(imported.localPath).parent
+              : Directory('${support.path}/$directoryName');
+          await directory.create(recursive: true);
+          final subtitleIndex = isSubtitle
+              ? int.tryParse(kind.substring('subtitle_'.length)) ?? 0
+              : null;
+          final mediaName = File(imported.localPath).uri.pathSegments.last;
+          final extensionIndex = mediaName.lastIndexOf('.');
+          final mediaBaseName = extensionIndex > 0
+              ? mediaName.substring(0, extensionIndex)
+              : mediaName;
+          final extension = resourceName.contains('.')
+              ? resourceName.substring(resourceName.lastIndexOf('.'))
+              : '.srt';
+          final originalMediaName = metadata['fileName'] is String
+              ? (metadata['fileName'] as String).split(RegExp(r'[/\\]')).last
+              : safeName;
+          final originalDot = originalMediaName.lastIndexOf('.');
+          final originalMediaBase = originalDot > 0
+              ? originalMediaName.substring(0, originalDot)
+              : originalMediaName;
+          final resourceDot = resourceName.lastIndexOf('.');
+          final subtitleBase = resourceDot > 0
+              ? resourceName.substring(0, resourceDot)
+              : resourceName;
+          final languageSuffix =
+              isSubtitle &&
+                  subtitleBase.toLowerCase().startsWith(
+                    '${originalMediaBase.toLowerCase()}.',
+                  )
+              ? subtitleBase.substring(originalMediaBase.length)
+              : '';
+          final outputName = subtitleIndex == null
+              ? '${imported.id}_${kind}_$resourceName'
+              : '$mediaBaseName$languageSuffix${languageSuffix.isEmpty && subtitleIndex > 0 ? '.$subtitleIndex' : ''}$extension';
+          final destination = File('${directory.path}/$outputName');
+          final resourceRequest = await _httpClient.getUrl(Uri.parse(rawUrl));
+          final resourceResponse = await resourceRequest.close();
+          if (resourceResponse.statusCode != HttpStatus.ok) {
+            throw HttpException(
+              'Could not transfer $kind (HTTP ${resourceResponse.statusCode}).',
+            );
+          }
+          final resourceSink = destination.openWrite();
+          try {
+            await for (final chunk in resourceResponse) {
+              resourceSink.add(chunk);
+            }
+            await resourceSink.flush();
+          } finally {
+            await resourceSink.close();
+          }
+          downloadedResources[kind] = destination.path;
+        }
+      }
+      var viewAvailability = MediaViewAvailability.both;
+      final rawAvailability = metadata['viewAvailability'];
+      if (rawAvailability is String) {
+        viewAvailability = MediaViewAvailability.values.firstWhere(
+          (value) => value.name == rawAvailability,
+          orElse: () => MediaViewAvailability.both,
+        );
+      }
+      final receivedMedia = imported.copyWith(
+        title: metadata['title'] is String
+            ? metadata['title'] as String
+            : imported.title,
+        artist: metadata['artist'] as String?,
+        album: metadata['album'] as String?,
+        albumArtist: metadata['albumArtist'] as String?,
+        trackNumber: (metadata['trackNumber'] as num?)?.toInt(),
+        discNumber: (metadata['discNumber'] as num?)?.toInt(),
+        durationMs:
+            (metadata['durationMs'] as num?)?.toInt() ?? imported.durationMs,
+        artworkPath: downloadedResources['artwork'] ?? imported.artworkPath,
+        thumbnailPath:
+            downloadedResources['thumbnail'] ?? imported.thumbnailPath,
+        lyricsPath: downloadedResources['lyrics'],
+        translatedLyricsPath: downloadedResources['translatedLyrics'],
+        lyricsEditingFinalized:
+            metadata['lyricsEditingFinalized'] as bool? ?? false,
+        lyricsOffsetMs: (metadata['lyricsOffsetMs'] as num?)?.toInt() ?? 0,
+        separateLyricsByView:
+            metadata['separateLyricsByView'] as bool? ?? false,
+        videoLyricsPath: downloadedResources['videoLyrics'],
+        videoLyricsOffsetMs:
+            (metadata['videoLyricsOffsetMs'] as num?)?.toInt() ?? 0,
+        artworkLyricsPath: downloadedResources['artworkLyrics'],
+        artworkLyricsOffsetMs:
+            (metadata['artworkLyricsOffsetMs'] as num?)?.toInt() ?? 0,
+        artworkLyricsOffsetFollowsVideo:
+            metadata['artworkLyricsOffsetFollowsVideo'] as bool? ?? true,
+        artworkAudioMediaId: null,
+        artworkAudioPath: downloadedResources['artworkAudio'],
+        artworkAudioOffsetMs:
+            (metadata['artworkAudioOffsetMs'] as num?)?.toInt() ?? 0,
+        artworkAudioEndMs:
+            (metadata['artworkAudioEndMs'] as num?)?.toInt() ?? 0,
+        viewAvailability: viewAvailability,
+        viewSyncEnabled: metadata['viewSyncEnabled'] as bool? ?? false,
+        videoSyncPositionMs:
+            (metadata['videoSyncPositionMs'] as num?)?.toInt() ?? 0,
+        artworkSyncPositionMs:
+            (metadata['artworkSyncPositionMs'] as num?)?.toInt() ?? 0,
+        lyricsButtonHidden: metadata['lyricsButtonHidden'] as bool? ?? false,
+      );
+      final mapping = await ref.read(libraryProvider.notifier).addMedia([
+        receivedMedia,
+      ]);
+      registrationHandled = true;
+      if (mapping[receivedMedia.id] != receivedMedia.id) {
+        for (final path in [importedFilePath, ...downloadedResources.values]) {
+          if (await File(path).exists()) {
+            await File(path).delete();
+          }
+        }
+      }
+      if (mounted) {
+        final duplicate = mapping[receivedMedia.id] != receivedMedia.id;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ref
+                  .tr(
+                    duplicate
+                        ? 'connect_transfer_duplicate'
+                        : 'connect_transfer_complete',
+                  )
+                  .replaceAll('{title}', item.title),
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      if (!registrationHandled) {
+        for (final path in [importedFilePath, ...downloadedResources.values]) {
+          if (path != null && await File(path).exists()) {
+            try {
+              await File(path).delete();
+            } catch (_) {}
+          }
+        }
+      }
+      try {
+        if (await tempFile.exists()) await tempFile.delete();
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _transferringMediaId = null;
+          _transferProgress = null;
+        });
+      }
+    }
   }
 
   @override
@@ -312,12 +667,36 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
               future: addresses,
               builder: (context, snapshot) {
                 final found = snapshot.data ?? const <String>[];
-                return SelectableText(
-                  found.isEmpty
-                      ? ref.tr('connect_no_address')
-                      : found
-                            .map((address) => 'http://$address:${server.port}')
-                            .join('\n'),
+                final urls = found
+                    .map(
+                      (address) =>
+                          'http://$address:${server.port}/remote?code=${_pairingCode ?? ''}',
+                    )
+                    .toList(growable: false);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('スマホ用リモコンURL'),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SelectableText(
+                            urls.isEmpty
+                                ? ref.tr('connect_no_address')
+                                : urls.join('\n'),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'リモコンURLをコピー',
+                          onPressed: urls.isEmpty
+                              ? null
+                              : () => _copyText(urls.join('\n')),
+                          icon: const Icon(Icons.copy_rounded),
+                        ),
+                      ],
+                    ),
+                  ],
                 );
               },
             ),
@@ -450,7 +829,33 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: item.artist == null ? null : Text(item.artist!),
-                trailing: const Icon(Icons.play_arrow_rounded),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (Platform.isAndroid &&
+                        isVideoPath(_remoteFileNames[item.id] ?? ''))
+                      IconButton(
+                        tooltip: ref.tr('connect_transfer_to_device'),
+                        onPressed: _transferringMediaId == item.id
+                            ? null
+                            : () => _transferRemoteVideo(item),
+                        icon: _transferringMediaId == item.id
+                            ? SizedBox.square(
+                                dimension: 22,
+                                child: CircularProgressIndicator(
+                                  value: _transferProgress,
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.download_for_offline_outlined),
+                      ),
+                    IconButton(
+                      tooltip: ref.tr('play'),
+                      onPressed: () => _playRemote(item),
+                      icon: const Icon(Icons.play_arrow_rounded),
+                    ),
+                  ],
+                ),
                 onTap: () => _playRemote(item),
               ),
           ],

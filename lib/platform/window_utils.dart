@@ -63,8 +63,7 @@ Future<bool> enterPictureInPictureWindow({
   double? windowWidth,
   double? windowHeight,
 }) async {
-  if (!(Platform.isMacOS ||
-      Platform.isWindows ||
+  if (!(Platform.isWindows ||
       Platform.isLinux ||
       Platform.isAndroid ||
       Platform.isIOS)) {
@@ -108,13 +107,6 @@ Future<bool> enterPictureInPictureWindow({
         height: outputSize.height.round().clamp(1, 640),
       );
     }
-    if (Platform.isMacOS) {
-      return await engine?.enterPictureInPicture(
-            aspectRatio: ratio,
-            artworkPath: artworkPath,
-          ) ??
-          false;
-    }
     if (Platform.isAndroid) {
       return await windowChannel.invokeMethod<bool>(
             'enterSystemPictureInPicture',
@@ -157,18 +149,13 @@ Future<bool> enterPictureInPictureWindow({
 
 /// Restore the app window after leaving the compact desktop player mode.
 Future<void> restorePictureInPictureWindow({PlaybackEngine? engine}) async {
-  if (!(Platform.isMacOS ||
-      Platform.isWindows ||
+  if (!(Platform.isWindows ||
       Platform.isLinux ||
       Platform.isAndroid ||
       Platform.isIOS)) {
     return;
   }
   try {
-    if (Platform.isMacOS) {
-      await const MethodChannel('yureru/native_pip').invokeMethod<void>('stop');
-      return;
-    }
     if (Platform.isAndroid) return; // The system owns the PiP window lifecycle.
     if (Platform.isIOS) return; // AVKit owns the PiP window lifecycle.
     await windowManager.setAlwaysOnTop(false);
@@ -177,9 +164,7 @@ Future<void> restorePictureInPictureWindow({PlaybackEngine? engine}) async {
     await windowManager.setSkipTaskbar(_normalWindowSkipTaskbar ?? false);
     await windowManager.setResizable(_normalWindowResizable ?? true);
     await windowManager.setAlwaysOnTop(_normalWindowAlwaysOnTop ?? false);
-    await windowManager.setMinimumSize(
-      Platform.isMacOS ? const Size(360, 600) : const Size(380, 600),
-    );
+    await windowManager.setMinimumSize(const Size(380, 600));
     final bounds = _normalWindowBounds;
     if (bounds != null) await windowManager.setBounds(bounds, animate: true);
     await windowManager.show();

@@ -360,7 +360,7 @@ String formatTrackCount(int count, String langCode) {
 String formatPlaylistCount(int count, String langCode) {
   switch (langCode) {
     case 'ja':
-      return '$count個のプレイリスト';
+      return '$count個の再生リスト';
     case 'zhHans':
       return '$count 个播放列表';
     case 'zhHant':

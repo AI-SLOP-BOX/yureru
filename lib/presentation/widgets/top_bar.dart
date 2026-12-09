@@ -12,6 +12,8 @@ import '../../playback/playback_engine.dart';
 import '../i18n.dart';
 import '../theme.dart';
 import 'picture_in_picture_button.dart';
+import 'temporary_space_drop_target.dart';
+import 'yureru_logo.dart';
 
 /// Top bar: logo-home + global search + window/panel icon actions.
 class TopBar extends ConsumerStatefulWidget {
@@ -19,11 +21,16 @@ class TopBar extends ConsumerStatefulWidget {
   final ValueChanged<String> onSubmitSearch;
   final VoidCallback? onOpenFile;
   final VoidCallback? onSaveTemporary;
+  final VoidCallback? onOpenSpace;
   final VoidCallback? onToggleSidebar;
+  final VoidCallback? onSidebarHover;
+  final VoidCallback? onSidebarHoverEnd;
   final bool sidebarPinned;
+  final bool sidebarRevealed;
   final VoidCallback? onToggleQueuePin;
   final bool queuePinned;
   final bool showMenuButton;
+  final double leadingBrandSpace;
   final bool ambient;
   final double leadingInset;
   const TopBar({
@@ -32,11 +39,16 @@ class TopBar extends ConsumerStatefulWidget {
     required this.onSubmitSearch,
     this.onOpenFile,
     this.onSaveTemporary,
+    this.onOpenSpace,
     this.onToggleSidebar,
+    this.onSidebarHover,
+    this.onSidebarHoverEnd,
     this.sidebarPinned = false,
+    this.sidebarRevealed = false,
     this.onToggleQueuePin,
     this.queuePinned = false,
     this.showMenuButton = true,
+    this.leadingBrandSpace = 0,
     this.ambient = false,
     this.leadingInset = 0,
   });
@@ -148,7 +160,7 @@ class _TopBarState extends ConsumerState<TopBar> {
     // toolbar look like two unrelated color bands in ambient mode.
     final searchBgColor = widget.ambient
         ? (isDark
-              ? Colors.white.withValues(alpha: 0.035)
+              ? Colors.white.withValues(alpha: 0.08)
               : Colors.black.withValues(alpha: 0.025))
         : theme.colorScheme.surfaceContainer;
     final searchBorderColor = _searchHasFocus
@@ -157,7 +169,7 @@ class _TopBarState extends ConsumerState<TopBar> {
               : themeAccent(context).withValues(alpha: 0.6))
         : widget.ambient
         ? (isDark
-              ? Colors.white.withValues(alpha: 0.13)
+              ? Colors.white.withValues(alpha: 0.18)
               : Colors.black.withValues(alpha: 0.10))
         : (isDark ? kGlassBorder : const Color(0x1A000000));
 
@@ -200,17 +212,14 @@ class _TopBarState extends ConsumerState<TopBar> {
       builder: (context, constraints) {
         final isCompact = constraints.maxWidth < 740;
         final isVeryCompact = constraints.maxWidth < 560;
+        final menuMarkSize = isCompact ? 32.0 : 22.0;
 
-        // In very compact mode:
-        // When not expanded: show search icon button.
-        // When expanded: show search bar full width (hide other buttons to prevent overflow).
+        // Keep a compact search field beside Space on phone-sized layouts.
+        // The expanded mode remains available from the keyboard shortcut.
         final isCompactExpanded =
             isVeryCompact && _showExpandedSearchOnVeryCompact;
-        final collapseSearchField =
-            isVeryCompact &&
-            !_showExpandedSearchOnVeryCompact &&
-            _ctrl.text.isEmpty &&
-            !_searchHasFocus;
+        final inlineCompactSearch =
+            isVeryCompact && !_showExpandedSearchOnVeryCompact;
 
         void closeCompactSearch() {
           _searchFocusNode.unfocus();
@@ -257,61 +266,60 @@ class _TopBarState extends ConsumerState<TopBar> {
               children: [
                 if (!isCompactExpanded && widget.showMenuButton) ...[
                   Builder(
-                    builder: (bContext) => IconButton(
-                      key: widget.onToggleSidebar == null
-                          ? null
-                          : const ValueKey('desktop-sidebar-toggle'),
-                      style: widget.onToggleSidebar == null
-                          ? null
-                          : IconButton.styleFrom(
-                              foregroundColor: widget.sidebarPinned
-                                  ? Theme.of(context).colorScheme.primary
-                                  : null,
-                              backgroundColor: widget.sidebarPinned
-                                  ? Theme.of(context).colorScheme.primary
-                                        .withValues(alpha: 0.22)
-                                  : null,
-                              side: widget.sidebarPinned
-                                  ? BorderSide(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .primary
-                                          .withValues(alpha: 0.62),
-                                    )
-                                  : BorderSide.none,
-                            ),
-                      tooltip: Scaffold.maybeOf(bContext)?.hasDrawer == true
-                          ? ref.tr('menu')
-                          : widget.onToggleSidebar != null
-                          ? ref.tr(
+                    builder: (bContext) {
+                      final scaffold = Scaffold.maybeOf(bContext);
+                      final hasDrawer = scaffold?.hasDrawer == true;
+                      if (widget.onToggleSidebar != null && !hasDrawer) {
+                        return MouseRegion(
+                          onEnter: (_) => widget.onSidebarHover?.call(),
+                          onExit: (_) => widget.onSidebarHoverEnd?.call(),
+                          child: YureruMarkButton(
+                            buttonKey: const ValueKey('desktop-sidebar-toggle'),
+                            size: menuMarkSize,
+                            revealed: widget.sidebarRevealed,
+                            active: widget.sidebarPinned,
+                            tooltip: ref.tr(
                               widget.sidebarPinned
                                   ? 'unpin_sidebar'
                                   : 'pin_sidebar',
-                            )
-                          : (collapsed
-                                ? ref.tr('show_sidebar')
-                                : ref.tr('hide_sidebar')),
-                      icon: Icon(
-                        Icons.menu_rounded,
-                        size: 22,
-                        color: widget.sidebarPinned
-                            ? Theme.of(context).colorScheme.primary
-                            : iconColor,
-                      ),
-                      onPressed: () {
-                        final scaffold = Scaffold.maybeOf(bContext);
-                        if (scaffold != null && scaffold.hasDrawer) {
-                          scaffold.openDrawer();
-                        } else if (widget.onToggleSidebar != null) {
-                          widget.onToggleSidebar!();
-                        } else {
-                          ref.read(sidebarCollapsedProvider.notifier).state =
-                              !collapsed;
-                        }
-                      },
-                    ),
+                            ),
+                            onPressed: widget.onToggleSidebar!,
+                          ),
+                        );
+                      }
+                      return IconButton(
+                        key: widget.onToggleSidebar == null
+                            ? null
+                            : const ValueKey('desktop-sidebar-toggle'),
+                        tooltip: hasDrawer
+                            ? ref.tr('menu')
+                            : widget.onToggleSidebar != null
+                            ? ref.tr(
+                                widget.sidebarPinned
+                                    ? 'unpin_sidebar'
+                                    : 'pin_sidebar',
+                              )
+                            : (collapsed
+                                  ? ref.tr('show_sidebar')
+                                  : ref.tr('hide_sidebar')),
+                        icon: YureruMark(size: menuMarkSize),
+                        onPressed: () {
+                          if (hasDrawer) {
+                            scaffold?.openDrawer();
+                          } else if (widget.onToggleSidebar != null) {
+                            widget.onToggleSidebar!();
+                          } else {
+                            ref.read(sidebarCollapsedProvider.notifier).state =
+                                !collapsed;
+                          }
+                        },
+                      );
+                    },
                   ),
                   const SizedBox(width: 12),
+                ] else if (!isCompactExpanded &&
+                    widget.leadingBrandSpace > 0) ...[
+                  SizedBox(width: widget.leadingBrandSpace),
                 ] else if (isCompactExpanded) ...[
                   // Back button when search is expanded full-width on very small screens
                   IconButton(
@@ -326,26 +334,155 @@ class _TopBarState extends ConsumerState<TopBar> {
                   const SizedBox(width: 4),
                 ],
 
-                // Center Search Area: either collapsed icon or prominent search pill
-                if (collapseSearchField) ...[
-                  IconButton(
-                    tooltip: ref.tr('search_library'),
-                    icon: Icon(
-                      Icons.search_rounded,
-                      size: 22,
-                      color: iconColor,
+                // Search uses the otherwise empty toolbar space on very small
+                // screens, while keeping the Space shortcut visible.
+                if (inlineCompactSearch) ...[
+                  Expanded(
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Positioned.fill(
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOut,
+                            opacity: _searchHasFocus ? 1 : 0,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(22),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: themeAccent(
+                                      context,
+                                    ).withValues(alpha: isDark ? 0.28 : 0.18),
+                                    blurRadius: 10,
+                                    spreadRadius: 1,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: searchBgColor,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(
+                              color: searchBorderColor,
+                              width: _searchHasFocus ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 12,
+                                  right: 7,
+                                ),
+                                child: Icon(
+                                  Icons.search_rounded,
+                                  size: 18,
+                                  color: iconColor,
+                                ),
+                              ),
+                              Expanded(
+                                child: Semantics(
+                                  label: ref.tr('search_library'),
+                                  textField: true,
+                                  child: TextField(
+                                    key: const ValueKey(
+                                      'compact-inline-search',
+                                    ),
+                                    controller: _ctrl,
+                                    focusNode: _searchFocusNode,
+                                    onChanged: _onSearchChanged,
+                                    textInputAction: TextInputAction.search,
+                                    onSubmitted: _onSearchSubmitted,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: inputTextColor,
+                                    ),
+                                    decoration: InputDecoration(
+                                      hintText: ref.tr('search'),
+                                      filled: false,
+                                      fillColor: Colors.transparent,
+                                      hintStyle: TextStyle(
+                                        fontSize: 13,
+                                        color: hintColor,
+                                      ),
+                                      border: InputBorder.none,
+                                      enabledBorder: InputBorder.none,
+                                      focusedBorder: InputBorder.none,
+                                      isDense: true,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                            vertical: 10,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (constraints.maxWidth >= 360)
+                                Consumer(
+                                  builder: (context, ref, _) {
+                                    final hasText = ref.watch(
+                                      searchQueryProvider.select(
+                                        (query) => query.isNotEmpty,
+                                      ),
+                                    );
+                                    if (hasText) {
+                                      return IconButton(
+                                        tooltip: ref.tr('clear'),
+                                        visualDensity: VisualDensity.compact,
+                                        iconSize: 17,
+                                        onPressed: _clearSearch,
+                                        icon: Icon(
+                                          Icons.clear_rounded,
+                                          size: 17,
+                                          color: iconColor,
+                                        ),
+                                      );
+                                    }
+                                    return Padding(
+                                      padding: const EdgeInsets.only(right: 8),
+                                      child: Tooltip(
+                                        message: ref.tr('global_search_tip'),
+                                        child: InkWell(
+                                          onTap: widget.onOpenSearch,
+                                          borderRadius: BorderRadius.circular(
+                                            6,
+                                          ),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: shortcutBadgeBg,
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: shortcutBadgeBg,
+                                              ),
+                                            ),
+                                            child: Icon(
+                                              Icons.manage_search_rounded,
+                                              size: 17,
+                                              color: shortcutTextColor,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                    onPressed: () {
-                      // On narrow screens this is the in-page search field's
-                      // collapsed state. Expand it first; the dedicated
-                      // search icon inside the field still opens global search.
-                      setState(() => _showExpandedSearchOnVeryCompact = true);
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) _searchFocusNode.requestFocus();
-                      });
-                    },
                   ),
-                  const Spacer(),
                 ] else ...[
                   Expanded(
                     child: Center(
@@ -560,11 +697,38 @@ class _TopBarState extends ConsumerState<TopBar> {
                   ),
                 ],
 
+                if (isCompactExpanded && supportsPictureInPicture)
+                  StreamBuilder<PlaybackSnapshot>(
+                    stream: ref.read(engineProvider).snapshots,
+                    initialData: ref.read(engineProvider).snapshot,
+                    builder: (context, _) => PictureInPictureButton(
+                      engine: ref.read(engineProvider),
+                      iconSize: 21,
+                      color: iconColor,
+                      enabled: canPictureInPicture,
+                      handleExternalRequests: true,
+                    ),
+                  ),
+
                 // Hide other action icons when search is expanded full-width on tiny screens (<560px)
                 if (!isCompactExpanded) ...[
                   const SizedBox(width: 8),
 
-                  if (widget.onOpenFile != null)
+                  if (widget.onOpenSpace != null)
+                    TemporarySpaceDropTarget(
+                      child: IconButton(
+                        tooltip: ref.tr('temporary_space'),
+                        icon: Icon(
+                          Icons.space_dashboard_outlined,
+                          size: 20,
+                          color: iconColor,
+                        ),
+                        onPressed: widget.onOpenSpace,
+                      ),
+                    ),
+
+                  if (widget.onOpenFile != null &&
+                      (!inlineCompactSearch || constraints.maxWidth >= 400))
                     IconButton(
                       tooltip:
                           '${ref.tr('open_file')} (${openFileShortcut.label(macOS: isMacOS)})',
@@ -575,7 +739,9 @@ class _TopBarState extends ConsumerState<TopBar> {
                       ),
                       onPressed: widget.onOpenFile,
                     ),
-                  if (currentIsTemporary && widget.onSaveTemporary != null)
+                  if (!inlineCompactSearch &&
+                      currentIsTemporary &&
+                      widget.onSaveTemporary != null)
                     IconButton(
                       tooltip: ref.tr('save_library'),
                       icon: Icon(
@@ -598,7 +764,8 @@ class _TopBarState extends ConsumerState<TopBar> {
                     onPressed: () =>
                         ref.read(themeModeProvider.notifier).toggle(),
                   ),
-                  if (supportsPictureInPicture)
+                  if (supportsPictureInPicture &&
+                      (!inlineCompactSearch || constraints.maxWidth >= 320))
                     StreamBuilder<PlaybackSnapshot>(
                       stream: ref.read(engineProvider).snapshots,
                       initialData: ref.read(engineProvider).snapshot,
@@ -609,6 +776,7 @@ class _TopBarState extends ConsumerState<TopBar> {
                           iconSize: 21,
                           color: iconColor,
                           enabled: canPictureInPicture,
+                          handleExternalRequests: true,
                         );
                       },
                     ),

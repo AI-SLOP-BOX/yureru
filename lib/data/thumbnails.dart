@@ -2,13 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:ffmpeg_kit_flutter_new_full/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new_full/ffprobe_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:path_provider/path_provider.dart';
-import 'package:ffmpeg_kit_flutter_new_full/return_code.dart';
+import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 
 import 'importer.dart';
 
@@ -243,8 +243,10 @@ class ThumbnailService {
     bool highRes = false,
   }) async {
     try {
-      // Check existence asynchronously without blocking UI event loop.
-      if (!await File(localPath).exists()) {
+      // macOS referenced files may be readable only through the native
+      // security-scoped bookmark. Dart's File.exists() runs outside that
+      // access scope and can incorrectly reject a valid selected file.
+      if (!Platform.isMacOS && !await File(localPath).exists()) {
         return null;
       }
       final out = await cacheFileFor(mediaId, highRes: highRes);

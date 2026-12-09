@@ -1,13 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app_state.dart';
+import '../../platform/desktop_pip_platform.dart';
 import '../../playback/playback_engine.dart';
 import '../i18n.dart';
+import 'pip_window_icon.dart';
 
 /// Shows a clear in-app placeholder while macOS owns playback in system PiP.
-class PipVideoSurface extends ConsumerWidget {
+class PipVideoSurface extends ConsumerStatefulWidget {
   const PipVideoSurface({
     super.key,
     required this.engine,
@@ -18,12 +22,85 @@ class PipVideoSurface extends ConsumerWidget {
   final BoxFit fit;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PipVideoSurface> createState() => _PipVideoSurfaceState();
+}
+
+class _PipVideoSurfaceState extends ConsumerState<PipVideoSurface> {
+  StreamSubscription<PlaybackSnapshot>? _subscription;
+  var _surfaceRevision = 0;
+  bool? _wasInitialized;
+
+  @override
+  void initState() {
+    super.initState();
+    _listenToEngine();
+  }
+
+  @override
+  void didUpdateWidget(covariant PipVideoSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.engine != widget.engine) _listenToEngine();
+  }
+
+  void _listenToEngine() {
+    _subscription?.cancel();
+    _wasInitialized = widget.engine.snapshot.initialized;
+    _subscription = widget.engine.snapshots.listen((snapshot) {
+      final wasInitialized = _wasInitialized;
+      _wasInitialized = snapshot.initialized;
+      if (wasInitialized == snapshot.initialized || !mounted) return;
+      // Recreate media_kit's Video widget when the native decoder is reopened
+      // after PiP or when the queue loads another source. Otherwise it can keep
+      // rendering through the old, disposed VideoController.
+      setState(() => _surfaceRevision++);
+    });
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final isSystemPipActive =
         defaultTargetPlatform == TargetPlatform.macOS &&
         ref.watch(nativeSystemPictureInPictureProvider);
-    if (!isSystemPipActive) return engine.buildVideoView(fit: fit);
+    final isDetachedDesktopPipActive =
+        supportsDetachedDesktopPip && ref.watch(pictureInPictureProvider);
+    if (isDetachedDesktopPipActive) {
+      // Keep the in-app video widget mounted while the detached window plays.
+      // Removing media_kit's Video widget can detach its native renderer; when
+      // PiP closes the reattached surface may stay frozen even though audio
+      // and the playback clock continue.
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          // Keep the texture mounted so it can be reused when PiP closes, but
+          // never let a stale/low-resolution frame show through the notice.
+          Opacity(
+            opacity: 0,
+            child: widget.engine.buildVideoView(
+              key: ValueKey(_surfaceRevision),
+              fit: widget.fit,
+            ),
+          ),
+          Positioned.fill(child: _playingNotice(context, ref)),
+        ],
+      );
+    }
+    if (!isSystemPipActive) {
+      return widget.engine.buildVideoView(
+        key: ValueKey(_surfaceRevision),
+        fit: widget.fit,
+      );
+    }
 
+    return _playingNotice(context, ref);
+  }
+
+  Widget _playingNotice(BuildContext context, WidgetRef ref) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = constraints.biggest;
@@ -53,10 +130,10 @@ class PipVideoSurface extends ConsumerWidget {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.picture_in_picture_alt_rounded,
-                          color: Colors.white,
+                        PipWindowIcon(
                           size: iconSize,
+                          isPipActive: true,
+                          color: Colors.white,
                         ),
                         const SizedBox(height: 16),
                         Text(

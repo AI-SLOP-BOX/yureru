@@ -13,7 +13,45 @@ import '../i18n.dart';
 import '../theme.dart';
 import '../widgets/lyrics_editor_dialog.dart';
 import '../widgets/thumb_image.dart';
+import '../widgets/checked_menu_label.dart';
 import '../../playback/playback_controller.dart';
+
+class _LyricsSettingsSortMenu extends ConsumerWidget {
+  const _LyricsSettingsSortMenu({required this.sort});
+
+  final LyricsSettingsSort sort;
+
+  String _label(WidgetRef ref, LyricsSettingsSort value) =>
+      ref.tr(switch (value) {
+        LyricsSettingsSort.libraryOrder => 'manual_order',
+        LyricsSettingsSort.name => 'name_order',
+        LyricsSettingsSort.lyricsMissingFirst => 'lyrics_missing_first',
+        LyricsSettingsSort.lyricsSetFirst => 'lyrics_set_first',
+      });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) =>
+      PopupMenuButton<LyricsSettingsSort>(
+        tooltip: ref.tr('sort'),
+        initialValue: sort,
+        onSelected: (value) =>
+            ref.read(lyricsSettingsSortProvider.notifier).state = value,
+        itemBuilder: (_) => [
+          for (final value in LyricsSettingsSort.values)
+            PopupMenuItem(
+              value: value,
+              child: CheckedMenuLabel(
+                checked: value == sort,
+                child: Text(_label(ref, value)),
+              ),
+            ),
+        ],
+        child: const Padding(
+          padding: EdgeInsets.all(12),
+          child: Icon(Icons.sort_rounded),
+        ),
+      );
+}
 
 class LyricsSettingsScreen extends ConsumerStatefulWidget {
   const LyricsSettingsScreen({super.key});
@@ -36,12 +74,35 @@ class _LyricsSettingsScreenState extends ConsumerState<LyricsSettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final media = ref.watch(libraryProvider).savedMedia;
+    final sort = ref.watch(lyricsSettingsSortProvider);
     final query = _query.trim().toLowerCase();
     final filtered = media.where((item) {
       if (query.isEmpty) return true;
       return item.title.toLowerCase().contains(query) ||
           (item.artist?.toLowerCase().contains(query) ?? false);
     }).toList();
+    bool hasLyrics(MediaItem item) => [
+      item.lyricsPath,
+      item.videoLyricsPath,
+      item.artworkLyricsPath,
+    ].any((path) => path?.trim().isNotEmpty == true);
+    if (sort != LyricsSettingsSort.libraryOrder) {
+      filtered.sort((a, b) {
+        if (sort == LyricsSettingsSort.name) {
+          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        }
+        final aHasLyrics = hasLyrics(a);
+        final bHasLyrics = hasLyrics(b);
+        final statusOrder = aHasLyrics == bHasLyrics
+            ? 0
+            : (sort == LyricsSettingsSort.lyricsMissingFirst
+                  ? (aHasLyrics ? 1 : -1)
+                  : (aHasLyrics ? -1 : 1));
+        return statusOrder != 0
+            ? statusOrder
+            : a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      });
+    }
 
     return Scaffold(
       appBar: AppBar(title: Text(ref.tr('lyrics_settings'))),
@@ -49,23 +110,30 @@ class _LyricsSettingsScreenState extends ConsumerState<LyricsSettingsScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: TextField(
-              controller: _searchController,
-              onChanged: (value) => setState(() => _query = value),
-              decoration: InputDecoration(
-                hintText: ref.tr('search_media'),
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: _query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: ref.tr('clear'),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => _query = '');
-                        },
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-              ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    onChanged: (value) => setState(() => _query = value),
+                    decoration: InputDecoration(
+                      hintText: ref.tr('search_media'),
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: ref.tr('clear'),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() => _query = '');
+                              },
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                    ),
+                  ),
+                ),
+                _LyricsSettingsSortMenu(sort: sort),
+              ],
             ),
           ),
           Expanded(
@@ -110,7 +178,8 @@ class _LyricsSettingsScreenState extends ConsumerState<LyricsSettingsScreen> {
                                   ? ref.tr('lyrics_button_hidden')
                                   : hasSeparate
                                   ? ref.tr('lyrics_separate_enabled')
-                                  : item.lyricsPath == null
+                                  : item.lyricsPath == null ||
+                                        item.lyricsPath!.isEmpty
                                   ? ref.tr('lyrics_not_configured')
                                   : ref.tr('lyrics_shared_enabled'),
                             ),
@@ -147,17 +216,60 @@ class _LyricsMediaSettingsScreenState
     extends ConsumerState<LyricsMediaSettingsScreen> {
   final _offsetController = TextEditingController();
   final _globalShiftController = TextEditingController(text: '0.00');
+  final _artworkTimingController = TextEditingController();
+  final _videoTimingFromArtworkController = TextEditingController();
   PlayerViewMode _viewMode = PlayerViewMode.media;
   int? _editingOffsetFor;
+  String? _pairInitializedFor;
+  bool _videoTimingRelativeToArtwork = false;
 
   @override
   void dispose() {
     _offsetController.dispose();
     _globalShiftController.dispose();
+    _artworkTimingController.dispose();
+    _videoTimingFromArtworkController.dispose();
     super.dispose();
   }
 
   bool get _artwork => _viewMode == PlayerViewMode.image;
+
+  void _initializeRelativeTiming(MediaItem media) {
+    if (_pairInitializedFor == media.id) return;
+    _pairInitializedFor = media.id;
+    _videoTimingRelativeToArtwork =
+        media.separateLyricsByView && !media.artworkLyricsOffsetFollowsVideo;
+    final artworkOffset = media.lyricsOffsetForView(artwork: true);
+    final videoOffset = media.lyricsOffsetForView(artwork: false);
+    _artworkTimingController.text = (artworkOffset / 1000).toStringAsFixed(2);
+    // Both fields are direct per-view lyric timing adjustments. The
+    // difference is derived for alignment, rather than asking users to enter
+    // a confusing relative value for only one view.
+    _videoTimingFromArtworkController.text = (videoOffset / 1000)
+        .toStringAsFixed(2);
+  }
+
+  Future<void> _saveRelativeTiming(MediaItem media) async {
+    final artworkOffset = _parseOffset(_artworkTimingController.text);
+    final videoOffset = _parseOffset(_videoTimingFromArtworkController.text);
+    if (artworkOffset == null || videoOffset == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(ref.tr('invalid_lyrics_timing'))));
+      return;
+    }
+    await ref
+        .read(libraryProvider.notifier)
+        .updateRelativeLyricsTiming(
+          media.id,
+          artworkOffsetMs: artworkOffset,
+          videoOffsetFromArtworkMs: videoOffset - artworkOffset,
+        );
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(ref.tr('save'))));
+  }
 
   Future<void> _playForLyricsSync(MediaItem media) async {
     final queue = ref.read(queueProvider);
@@ -180,6 +292,8 @@ class _LyricsMediaSettingsScreenState
       await ref.read(engineProvider).play();
     }
     ref.read(lyricsPanelProvider.notifier).state = true;
+    ref.read(queueLyricsPreferenceProvider.notifier).state =
+        QueueLyricsPreference.lyrics;
     ref.read(queueVisibleProvider.notifier).state = true;
     showPlayerView(ref);
   }
@@ -214,6 +328,7 @@ class _LyricsMediaSettingsScreenState
 
   Future<String> _initialText(MediaItem media, String? path) async {
     if (path != null) {
+      if (path.isEmpty) return '';
       try {
         return await File(path).readAsString();
       } catch (_) {}
@@ -221,6 +336,7 @@ class _LyricsMediaSettingsScreenState
     if (media.separateLyricsByView) {
       // A new variant starts from the shared text, which can then be adapted.
       if (media.lyricsPath != null) {
+        if (media.lyricsPath!.isEmpty) return '';
         try {
           return await File(media.lyricsPath!).readAsString();
         } catch (_) {}
@@ -386,7 +502,7 @@ class _LyricsMediaSettingsScreenState
       } catch (_) {}
     }
     if (!mounted) return;
-    Future<void> saveTranslation(String newPath) => ref
+    Future<void> saveTranslation(String? newPath) => ref
         .read(libraryProvider.notifier)
         .updateTranslatedLyrics(media.id, newPath);
     await showDialog<void>(
@@ -517,6 +633,7 @@ class _LyricsMediaSettingsScreenState
         body: Center(child: Text(ref.tr('not_found'))),
       );
     }
+    _initializeRelativeTiming(media);
     final path = media.lyricsPathForView(artwork: _artwork);
     final offsetMs = media.lyricsOffsetForView(artwork: _artwork);
     if (_editingOffsetFor != offsetMs) {
@@ -638,7 +755,7 @@ class _LyricsMediaSettingsScreenState
               }),
             ),
             const SizedBox(height: 12),
-            if (!hasOwnLyrics && media.lyricsPath != null)
+            if (!hasOwnLyrics && media.lyricsPath?.isNotEmpty == true)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Text(ref.tr('lyrics_uses_shared_fallback')),
@@ -713,14 +830,16 @@ class _LyricsMediaSettingsScreenState
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    path == null
+                    path == null || path.isEmpty
                         ? ref.tr('lyrics_not_configured')
                         : path.split(Platform.pathSeparator).last,
                     style: TextStyle(color: themeTextSub(context)),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  if (hasSeparate && otherViewLyricsPath != null) ...[
+                  if (hasSeparate &&
+                      otherViewLyricsPath != null &&
+                      otherViewLyricsPath.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     OutlinedButton.icon(
                       onPressed: () =>
@@ -773,39 +892,126 @@ class _LyricsMediaSettingsScreenState
                       ],
                     ),
                   ],
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _offsetController,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                            signed: true,
-                          ),
-                          decoration: InputDecoration(
-                            labelText: ref.tr('lyrics_timing'),
-                            hintText: '0.00',
-                          ),
-                          onSubmitted: (_) => _saveOffset(media),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filledTonal(
-                        tooltip: ref.tr('save'),
-                        onPressed: () => _saveOffset(media),
-                        icon: const Icon(Icons.check_rounded),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    ref.tr('lyrics_timing_hint'),
-                    style: TextStyle(
-                      color: themeTextSub(context),
-                      fontSize: 12,
+                  if (isVideoPath(media.localPath)) ...[
+                    const SizedBox(height: 16),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(ref.tr('video_timing_relative_to_artwork')),
+                      value: _videoTimingRelativeToArtwork,
+                      onChanged: (value) async {
+                        setState(() => _videoTimingRelativeToArtwork = value);
+                        if (!value) {
+                          await ref
+                              .read(libraryProvider.notifier)
+                              .setArtworkLyricsOffsetFollowsVideo(
+                                media.id,
+                                true,
+                              );
+                        }
+                      },
                     ),
-                  ),
+                  ],
+                  if (_videoTimingRelativeToArtwork &&
+                      isVideoPath(media.localPath)) ...[
+                    TextField(
+                      controller: _artworkTimingController,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                        signed: true,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: ref.tr('lyrics_timing_for_artwork'),
+                        suffixText: ref.tr('seconds_short'),
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _videoTimingFromArtworkController,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                        signed: true,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: ref.tr('lyrics_timing_for_video'),
+                        suffixText: ref.tr('seconds_short'),
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      ref.tr('video_timing_from_artwork_hint'),
+                      style: TextStyle(
+                        color: themeTextSub(context),
+                        fontSize: 12,
+                      ),
+                    ),
+                    Builder(
+                      builder: (context) {
+                        final artworkMs = _parseOffset(
+                          _artworkTimingController.text,
+                        );
+                        final videoMs = _parseOffset(
+                          _videoTimingFromArtworkController.text,
+                        );
+                        if (artworkMs == null || videoMs == null) {
+                          return const SizedBox.shrink();
+                        }
+                        final difference = (videoMs - artworkMs) / 1000;
+                        final sign = difference > 0 ? '+' : '';
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            '${ref.tr('lyrics_timing_difference')}: $sign${difference.toStringAsFixed(2)} ${ref.tr('seconds_short')}',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FilledButton.icon(
+                        onPressed: () => _saveRelativeTiming(media),
+                        icon: const Icon(Icons.check_rounded),
+                        label: Text(ref.tr('save')),
+                      ),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _offsetController,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            decoration: InputDecoration(
+                              labelText: ref.tr('lyrics_timing'),
+                              hintText: '0.00',
+                            ),
+                            onSubmitted: (_) => _saveOffset(media),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton.filledTonal(
+                          tooltip: ref.tr('save'),
+                          onPressed: () => _saveOffset(media),
+                          icon: const Icon(Icons.check_rounded),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      ref.tr('lyrics_timing_hint'),
+                      style: TextStyle(
+                        color: themeTextSub(context),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   Wrap(
                     spacing: 8,
@@ -851,7 +1057,7 @@ class _LyricsMediaSettingsScreenState
               leading: const Icon(Icons.library_music_outlined),
               title: Text(ref.tr('lyrics_shared')),
               subtitle: Text(
-                media.lyricsPath == null
+                media.lyricsPath == null || media.lyricsPath!.isEmpty
                     ? ref.tr('lyrics_not_configured')
                     : media.lyricsPath!.split(Platform.pathSeparator).last,
               ),

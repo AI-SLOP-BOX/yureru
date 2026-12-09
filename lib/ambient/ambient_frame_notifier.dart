@@ -11,6 +11,7 @@ class AmbientFrameNotifier extends StateNotifier<ui.Image?> {
   Timer? _timer;
   Timer? _seekCaptureTimer;
   Timer? _retryCaptureTimer;
+  Timer? _scrubCaptureTimer;
   StreamSubscription<PlaybackSnapshot>? _snapshotSubscription;
   bool _enabled;
   bool _cinema;
@@ -117,6 +118,23 @@ class AmbientFrameNotifier extends StateNotifier<ui.Image?> {
     if (_enabled && !_cinema && engine.snapshot.initialized) {
       unawaited(_capture(force: true));
     }
+  }
+
+  /// Refreshes the ambient colors from the visible scrub preview while a
+  /// paused video is being scrubbed. Playing videos already use the regular
+  /// capture timer, so avoid competing with it.
+  void captureScrubPreview() {
+    if (!_enabled ||
+        _cinema ||
+        !engine.snapshot.initialized ||
+        (_playing && _timer != null) ||
+        (_scrubCaptureTimer?.isActive ?? false)) {
+      return;
+    }
+    _scrubCaptureTimer = Timer(const Duration(milliseconds: 60), () {
+      _scrubCaptureTimer = null;
+      unawaited(_capture(force: true));
+    });
   }
 
   void setGeometry({
@@ -261,6 +279,7 @@ class AmbientFrameNotifier extends StateNotifier<ui.Image?> {
     _timer?.cancel();
     _seekCaptureTimer?.cancel();
     _retryCaptureTimer?.cancel();
+    _scrubCaptureTimer?.cancel();
     _snapshotSubscription?.cancel();
     state?.dispose();
     super.dispose();

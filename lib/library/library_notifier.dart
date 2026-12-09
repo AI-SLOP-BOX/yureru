@@ -5,8 +5,34 @@ import 'package:path_provider/path_provider.dart';
 
 import '../data/store.dart';
 import '../data/trash_store.dart';
+import '../data/managed_paths.dart';
+import '../data/media_fingerprint.dart';
 import '../domain/models.dart';
 import 'media_metadata_patch.dart';
+
+String _normalizedDuplicateField(String? value) =>
+    (value ?? '').trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+bool _sameImportedMediaMetadata(MediaItem existing, MediaItem incoming) {
+  final title = _normalizedDuplicateField(existing.title);
+  if (title.isEmpty || title != _normalizedDuplicateField(incoming.title)) {
+    return false;
+  }
+  if (_normalizedDuplicateField(existing.artist) !=
+      _normalizedDuplicateField(incoming.artist)) {
+    return false;
+  }
+  final oldDuration = existing.durationMs;
+  final newDuration = incoming.durationMs;
+  if (oldDuration == null ||
+      newDuration == null ||
+      (oldDuration - newDuration).abs() > 1000) {
+    return false;
+  }
+  final oldSize = existing.contentSize;
+  final newSize = incoming.contentSize;
+  return oldSize == null || newSize == null || oldSize == newSize;
+}
 
 class LibraryState {
   final List<MediaItem> media;
@@ -36,15 +62,35 @@ class LibraryState {
 class LibraryNotifier extends StateNotifier<LibraryState> {
   final LibraryRepository repo;
   final Future<List<MediaItem>> Function(List<MediaItem>)? transformImports;
+  Future<void> _mediaSaveQueue = Future<void>.value();
+  Future<void> _playlistSaveQueue = Future<void>.value();
   LibraryNotifier(this.repo, {this.transformImports})
     : super(const LibraryState());
+
+  /// Serialize whole-library writes and read the latest state only when each
+  /// write reaches the front of the queue. Otherwise a slower earlier save
+  /// can finish after a title edit and restore an older library snapshot.
+  Future<void> _persistCurrentMedia() {
+    final write = _mediaSaveQueue.then((_) => repo.saveMedia(state.savedMedia));
+    _mediaSaveQueue = write.catchError((Object _) {});
+    return write;
+  }
+
+  Future<void> _persistCurrentPlaylists() {
+    final write = _playlistSaveQueue.then(
+      (_) => repo.savePlaylists(state.playlists),
+    );
+    _playlistSaveQueue = write.catchError((Object _) {});
+    return write;
+  }
+
   Future<void> load() async {
     final m = await repo.loadMedia();
     final savedPlaylists = await repo.loadPlaylists();
     final p = _refreshSmartPlaylists(savedPlaylists, m);
     state = LibraryState(media: m, playlists: p, loaded: true);
     if (_playlistContentsChanged(savedPlaylists, p)) {
-      await repo.savePlaylists(p);
+      await _persistCurrentPlaylists();
     }
     try {
       await TrashStore().purgeExpired({
@@ -67,26 +113,211 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     }
   }
 
-  Future<void> addMedia(List<MediaItem> items) async {
-    // Skip files already imported from the same source (folder re-selection).
-    final existing = state.media
-        .where((m) => !m.isTemporary)
-        .map((m) => m.sourcePath)
-        .whereType<String>()
-        .toSet();
-    final existingIds = state.media.map((m) => m.id).toSet();
-    final fresh = [
-      for (final m in items)
-        if (!existingIds.contains(m.id) &&
-            (m.sourcePath == null || !existing.contains(m.sourcePath)))
-          m,
+  Future<Map<String, String>> addMedia(List<MediaItem> items) async {
+    if (items.isEmpty) return const {};
+
+    final existingById = <String, MediaItem>{};
+    final existingByPath = <String, MediaItem>{};
+    final existingByHash = <String, MediaItem>{};
+    final normalizedExisting = <MediaItem>[];
+    var storedNewHashes = false;
+    final incomingSizes = <int>{};
+    for (final item in items) {
+      final size = item.contentSize ?? await mediaItemFileSize(item);
+      if (size != null) incomingSizes.add(size);
+    }
+    for (final item in state.media) {
+      existingById[item.id] = item;
+      if (!item.isTemporary) {
+        for (final path in [item.sourcePath, item.localPath]) {
+          if (path != null && path.isNotEmpty) {
+            existingByPath.putIfAbsent(path, () => item);
+          }
+        }
+      }
+      var hash = item.contentHash;
+      var contentSize = item.contentSize;
+      if (!item.isTemporary) {
+        final size = await mediaItemFileSize(item);
+        if (size != null && incomingSizes.contains(size)) {
+          final actualHash = await mediaItemContentHash(item, refresh: true);
+          // If the file is readable for stat but hashing fails, discard the
+          // old fingerprint too. Keeping it could suppress a different file
+          // after the bytes changed in place.
+          hash = actualHash;
+          contentSize = actualHash == null ? null : size;
+        } else if (size != null && contentSize != size) {
+          // The previous fingerprint no longer describes this file.
+          hash = null;
+          contentSize = null;
+        }
+      }
+      if (hash != item.contentHash || contentSize != item.contentSize) {
+        storedNewHashes = true;
+      }
+      final normalized =
+          hash != item.contentHash || contentSize != item.contentSize
+          ? item.copyWith(contentHash: hash, contentSize: contentSize)
+          : item;
+      normalizedExisting.add(normalized);
+      if (!item.isTemporary && hash != null) {
+        existingByHash.putIfAbsent(hash, () => normalized);
+      }
+    }
+
+    final accepted = <MediaItem>[];
+    final idMappings = <String, String>{};
+    final knownHashes = Map<String, MediaItem>.of(existingByHash);
+    final knownPaths = Map<String, MediaItem>.of(existingByPath);
+    for (final item in items) {
+      final sameId = existingById[item.id];
+      if (sameId != null && !sameId.isTemporary) {
+        idMappings[item.id] = sameId.id;
+        continue;
+      }
+      final incomingPath = item.sourcePath ?? item.localPath;
+      final pathMatch = knownPaths[incomingPath];
+      if (pathMatch != null) {
+        idMappings[item.id] = pathMatch.id;
+        await _discardRedundantImportedCopy(item);
+        continue;
+      }
+
+      final hash = item.contentHash ?? await mediaItemContentHash(item);
+      final size = item.contentSize ?? await mediaItemFileSize(item);
+      final hashMatch = hash == null ? null : knownHashes[hash];
+      if (hashMatch != null) {
+        idMappings[item.id] = hashMatch.id;
+        await _discardRedundantImportedCopy(item);
+        continue;
+      }
+
+      // Older folder references may not have a readable scoped bookmark, so
+      // their content hash cannot always be refreshed during this import.
+      // Fall back only when title, creator, near-exact duration and (when
+      // known) file size identify exactly one saved item. If both hashes are
+      // available and differ, keep both versions.
+      final metadataMatches = <MediaItem>[];
+      final normalizedIncoming = item.copyWith(
+        contentHash: hash,
+        contentSize: size,
+      );
+      for (final existing in normalizedExisting.where(
+        (candidate) => !candidate.isTemporary,
+      )) {
+        if (!_sameImportedMediaMetadata(existing, normalizedIncoming)) continue;
+        final existingHash = existing.contentHash;
+        if (hash != null && existingHash != null && hash != existingHash) {
+          continue;
+        }
+        metadataMatches.add(existing);
+      }
+      if (metadataMatches.length == 1) {
+        final metadataMatch = metadataMatches.single;
+        idMappings[item.id] = metadataMatch.id;
+        await _discardRedundantImportedCopy(item);
+        continue;
+      }
+
+      final normalized = item.copyWith(contentHash: hash, contentSize: size);
+      accepted.add(normalized);
+      idMappings[item.id] = item.id;
+      if (hash != null) knownHashes[hash] = normalized;
+      for (final path in [normalized.sourcePath, normalized.localPath]) {
+        if (path != null && path.isNotEmpty) knownPaths[path] = normalized;
+      }
+    }
+
+    if (accepted.isNotEmpty) {
+      final transformed = transformImports == null
+          ? accepted
+          : await transformImports!(accepted);
+      final mergedCurrent = _mergeInspectedMedia(normalizedExisting);
+      final savedCurrent = mergedCurrent.where((item) => !item.isTemporary);
+      final knownIds = savedCurrent.map((item) => item.id).toSet();
+      final knownPaths = <String, MediaItem>{};
+      final knownHashes = <String, MediaItem>{};
+      for (final item in savedCurrent) {
+        for (final path in [item.sourcePath, item.localPath]) {
+          if (path != null && path.isNotEmpty) knownPaths[path] = item;
+        }
+        final hash = item.contentHash;
+        if (hash != null) knownHashes.putIfAbsent(hash, () => item);
+      }
+      final additions = <MediaItem>[];
+      final redundantCopies = <MediaItem>[];
+      for (final item in transformed) {
+        final duplicate = knownIds.contains(item.id)
+            ? savedCurrent.firstWhere((current) => current.id == item.id)
+            : knownPaths[item.sourcePath ?? item.localPath] ??
+                  (item.contentHash == null
+                      ? null
+                      : knownHashes[item.contentHash]);
+        if (duplicate != null) {
+          idMappings[item.id] = duplicate.id;
+          redundantCopies.add(item);
+          continue;
+        }
+        additions.add(item);
+        knownIds.add(item.id);
+        for (final path in [item.sourcePath, item.localPath]) {
+          if (path != null && path.isNotEmpty) knownPaths[path] = item;
+        }
+        if (item.contentHash != null) {
+          knownHashes[item.contentHash!] = item;
+        }
+      }
+      final promotedIds = additions.map((item) => item.id).toSet();
+      await _setMedia([
+        ...mergedCurrent.where(
+          (item) => !item.isTemporary || !promotedIds.contains(item.id),
+        ),
+        ...additions,
+      ]);
+      for (final item in redundantCopies) {
+        await _discardRedundantImportedCopy(item);
+      }
+    } else if (storedNewHashes) {
+      await _setMedia(_mergeInspectedMedia(normalizedExisting));
+    }
+    return idMappings;
+  }
+
+  /// Apply slow fingerprint results to the latest in-memory library instead
+  /// of writing the stale snapshot that existed before hashing/import hooks.
+  /// This preserves concurrent edits, removals, and newly added media.
+  List<MediaItem> _mergeInspectedMedia(List<MediaItem> inspected) {
+    final inspectedById = {for (final item in inspected) item.id: item};
+    return [
+      for (final current in state.media)
+        if (inspectedById[current.id] case final fingerprint?)
+          current.copyWith(
+            contentHash: fingerprint.contentHash,
+            contentSize: fingerprint.contentSize,
+          )
+        else
+          current,
     ];
-    if (fresh.isEmpty) return;
-    final transformed = transformImports == null
-        ? fresh
-        : await transformImports!(fresh);
-    final m = [...state.media, ...transformed];
-    await _setMedia(m);
+  }
+
+  Future<void> _discardRedundantImportedCopy(MediaItem item) async {
+    if (item.origin != 'imported' ||
+        item.sourcePath == null ||
+        item.localPath == item.sourcePath) {
+      return;
+    }
+    try {
+      final documents = await getApplicationDocumentsDirectory();
+      final managed = Directory('${documents.path}/yureru_media');
+      if (!await managed.exists()) return;
+      final managedPath = await managed.resolveSymbolicLinks();
+      final copiedPath = await File(item.localPath).resolveSymbolicLinks();
+      if (copiedPath.startsWith('$managedPath${Platform.pathSeparator}')) {
+        await File(item.localPath).delete();
+      }
+    } catch (_) {
+      // Duplicate suppression is more important than best-effort copy cleanup.
+    }
   }
 
   /// Repoints a missing library entry while preserving its metadata and IDs.
@@ -108,12 +339,16 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     } else {
       origin = 'referenced';
     }
+    final contentHash = await mediaContentHash(replacementPath, refresh: true);
+    final contentSize = await mediaFileSize(replacementPath);
     await _updateMedia(
       id,
       (item) => item.copyWith(
         localPath: localPath,
         sourcePath: replacementPath,
         origin: origin,
+        contentHash: contentHash,
+        contentSize: contentSize,
       ),
     );
   }
@@ -142,14 +377,17 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
       playlists: mergedPlaylists,
       loaded: true,
     );
-    await repo.savePlaylists(state.playlists);
+    await _persistCurrentPlaylists();
   }
 
   /// Adds a playable session-only item without writing it to the repository.
   void addTemporaryMedia(List<MediaItem> items) {
     if (items.isEmpty) return;
     final ids = state.media.map((m) => m.id).toSet();
-    final fresh = items.where((m) => !ids.contains(m.id)).toList();
+    final fresh = <MediaItem>[];
+    for (final item in items) {
+      if (ids.add(item.id)) fresh.add(item);
+    }
     if (fresh.isEmpty) return;
     state = LibraryState(
       media: [...state.media, ...fresh],
@@ -162,6 +400,19 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
   Future<void> saveTemporaryMedia(String id) async {
     final current = state.byId(id);
     if (current == null || !current.isTemporary) return;
+    final contentHash = await mediaItemContentHash(current, refresh: true);
+    final size = await mediaItemFileSize(current);
+    if (contentHash != null) {
+      for (final existing in state.savedMedia) {
+        var existingHash = existing.contentHash;
+        if (size != null && await mediaItemFileSize(existing) == size) {
+          existingHash =
+              await mediaItemContentHash(existing, refresh: true) ??
+              existingHash;
+        }
+        if (existingHash == contentHash) return;
+      }
+    }
     final docs = await getApplicationDocumentsDirectory();
     final dir = Directory('${docs.path}/yureru_media');
     await dir.create(recursive: true);
@@ -175,6 +426,8 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
         localPath: destination,
         origin: 'imported',
         sourcePath: current.localPath,
+        contentHash: contentHash,
+        contentSize: size,
       ),
     );
   }
@@ -184,9 +437,9 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     final previousPlaylists = state.playlists;
     final playlists = _refreshSmartPlaylists(previousPlaylists, media);
     state = LibraryState(media: media, playlists: playlists, loaded: true);
-    await repo.saveMedia(state.savedMedia);
+    await _persistCurrentMedia();
     if (_playlistContentsChanged(previousPlaylists, playlists)) {
-      await repo.savePlaylists(playlists);
+      await _persistCurrentPlaylists();
     }
   }
 
@@ -351,6 +604,9 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     String? artworkAudioPath,
     int artworkAudioOffsetMs = 0,
     int artworkAudioEndMs = 0,
+    bool? viewSyncEnabled,
+    int? videoSyncPositionMs,
+    int? artworkSyncPositionMs,
   }) async {
     final current = state.byId(id);
     if (current == null) return;
@@ -375,6 +631,9 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
         artworkAudioPath: artworkAudioPath,
         artworkAudioOffsetMs: artworkAudioOffsetMs,
         artworkAudioEndMs: artworkAudioEndMs,
+        viewSyncEnabled: viewSyncEnabled,
+        videoSyncPositionMs: videoSyncPositionMs,
+        artworkSyncPositionMs: artworkSyncPositionMs,
       ),
     );
     await _deleteManagedImageIfReplaced(current.artworkPath, artworkPath);
@@ -391,12 +650,13 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
   ) async {
     if (oldPath == null ||
         oldPath == newPath ||
-        !_isManagedPath(oldPath, const {'yureru_audio_sources'})) {
+        !await isYureruManagedPath(oldPath, const {'yureru_audio_sources'})) {
       return;
     }
     if (state.savedMedia.any((item) => item.artworkAudioPath == oldPath)) {
       return;
     }
+    if (await TrashStore().referencesPath(oldPath)) return;
     try {
       final file = File(oldPath);
       if (await file.exists()) await file.delete();
@@ -408,7 +668,7 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     String? newPath,
   ) async {
     if (oldPath == null || oldPath == newPath) return;
-    if (!_isManagedPath(oldPath, const {
+    if (!await isYureruManagedPath(oldPath, const {
       'yureru_artwork',
       'yureru_thumbnails',
     })) {
@@ -419,13 +679,11 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     )) {
       return;
     }
+    if (await TrashStore().referencesPath(oldPath)) return;
     try {
       await File(oldPath).delete();
     } catch (_) {}
   }
-
-  bool _isManagedPath(String path, Set<String> folders) =>
-      RegExp('[\\\\/](${folders.join('|')})[\\\\/]').hasMatch(path);
 
   /// One save for the complete selection. Session-only media is never edited.
   Future<void> updateMediaMetadataBatch(
@@ -562,17 +820,11 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
   ) async {
     if (oldPath == null ||
         oldPath == newPath ||
-        !_isManagedPath(oldPath, const {'yureru_lyrics'})) {
+        !await isYureruManagedPath(oldPath, const {'yureru_lyrics'})) {
       return;
     }
     bool referencesPath(Iterable<Object?> paths) =>
         paths.any((path) => path == oldPath);
-    const lyricFields = [
-      'lyricsPath',
-      'translatedLyricsPath',
-      'videoLyricsPath',
-      'artworkLyricsPath',
-    ];
     if (state.savedMedia.any(
       (item) => referencesPath([
         item.lyricsPath,
@@ -584,13 +836,8 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
       return;
     }
     // Deleted media remains recoverable from Trash for 30 days, so keep any
-    // lyrics file still referenced by a trash entry as well.
-    final trash = await TrashStore().load();
-    if (trash.any(
-      (entry) => lyricFields.any((field) => entry.data[field] == oldPath),
-    )) {
-      return;
-    }
+    // managed file still referenced by a trash entry as well.
+    if (await TrashStore().referencesPath(oldPath)) return;
     try {
       final file = File(oldPath);
       if (await file.exists()) await file.delete();
@@ -722,14 +969,35 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     );
   }
 
+  Future<void> updateRelativeLyricsTiming(
+    String id, {
+    required int artworkOffsetMs,
+    required int videoOffsetFromArtworkMs,
+  }) async {
+    final current = state.byId(id);
+    if (current == null) return;
+    await _updateMedia(
+      id,
+      (item) => item.copyWith(
+        separateLyricsByView: true,
+        artworkLyricsOffsetMs: artworkOffsetMs,
+        videoLyricsOffsetMs: artworkOffsetMs + videoOffsetFromArtworkMs,
+        artworkLyricsOffsetFollowsVideo: false,
+      ),
+    );
+  }
+
   Future<void> removeMedia(String id) async {
     final removed = state.media.where((e) => e.id == id).toList();
     if (removed.isEmpty || removed.first.isTemporary) return;
-    final playlistPositions = <String, int>{};
+    final playlistPositions = <String, List<int>>{};
     for (final playlist in state.playlists) {
-      final index = playlist.mediaIds.indexOf(id);
-      if (index >= 0 && !playlist.isSmart) {
-        playlistPositions[playlist.id] = index;
+      if (!playlist.isSmart) {
+        final positions = <int>[];
+        for (var index = 0; index < playlist.mediaIds.length; index++) {
+          if (playlist.mediaIds[index] == id) positions.add(index);
+        }
+        if (positions.isNotEmpty) playlistPositions[playlist.id] = positions;
       }
     }
     await TrashStore().saveMedia(removed.first, playlistPositions);
@@ -742,8 +1010,8 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
         .toList();
     final updatedPlaylists = _refreshSmartPlaylists(p, m);
     state = LibraryState(media: m, playlists: updatedPlaylists, loaded: true);
-    await repo.saveMedia(state.savedMedia);
-    await repo.savePlaylists(updatedPlaylists);
+    await _persistCurrentMedia();
+    await _persistCurrentPlaylists();
   }
 
   Future<Playlist> createPlaylist(String name) async {
@@ -752,7 +1020,7 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     );
     final p = [...state.playlists, pl];
     state = LibraryState(media: state.media, playlists: p, loaded: true);
-    await repo.savePlaylists(p);
+    await _persistCurrentPlaylists();
     return pl;
   }
 
@@ -778,7 +1046,7 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
       playlists: playlists,
       loaded: true,
     );
-    await repo.savePlaylists(playlists);
+    await _persistCurrentPlaylists();
     return playlist;
   }
 
@@ -788,7 +1056,7 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
         .map((pl) => pl.id == id ? pl.copyWith(name: clean) : pl)
         .toList();
     state = LibraryState(media: state.media, playlists: p, loaded: true);
-    await repo.savePlaylists(p);
+    await _persistCurrentPlaylists();
   }
 
   Future<void> setPlaylistImagePriority(String id, String? priority) async {
@@ -806,7 +1074,7 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
       playlists: playlists,
       loaded: true,
     );
-    await repo.savePlaylists(playlists);
+    await _persistCurrentPlaylists();
   }
 
   Future<void> setPlaylistArtworkPath(String id, String? path) async {
@@ -824,13 +1092,21 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
       playlists: playlists,
       loaded: true,
     );
-    await repo.savePlaylists(playlists);
+    await _persistCurrentPlaylists();
     final oldPath = current.artworkPath;
     if (oldPath == null ||
         oldPath == path ||
-        !oldPath.contains('yureru_playlist_artwork')) {
+        !await isYureruManagedPath(oldPath, const {
+          'yureru_playlist_artwork',
+        })) {
       return;
     }
+    if (state.playlists.any(
+      (playlist) => playlist.id != id && playlist.artworkPath == oldPath,
+    )) {
+      return;
+    }
+    if (await TrashStore().referencesPath(oldPath)) return;
     try {
       final file = File(oldPath);
       if (await file.exists()) await file.delete();
@@ -851,14 +1127,15 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     if (removed != null) await TrashStore().savePlaylist(removed);
     final p = state.playlists.where((e) => e.id != id).toList();
     state = LibraryState(media: state.media, playlists: p, loaded: true);
-    await repo.savePlaylists(p);
+    await _persistCurrentPlaylists();
   }
 
   Future<void> restoreTrashEntry(TrashEntry entry) async {
     if (entry.type == 'media') {
       final media = MediaItem.fromJson(entry.data);
       if (state.byId(media.id) != null) {
-        await TrashStore().remove(entry.id);
+        // Keep the recoverable copy when an import or restore created an ID
+        // collision. Dropping it here would silently destroy the only backup.
         return;
       }
       await _setMedia([...state.media, media]);
@@ -867,11 +1144,12 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
           if (entry.playlistPositions.containsKey(playlist.id) &&
               !playlist.isSmart)
             playlist.copyWith(
-              mediaIds: _insertAt(
-                playlist.mediaIds,
-                media.id,
-                entry.playlistPositions[playlist.id]!,
-              ),
+              mediaIds: entry.playlistPositions[playlist.id]!
+                  .fold<List<String>>(
+                    playlist.mediaIds,
+                    (mediaIds, position) =>
+                        _insertAt(mediaIds, media.id, position),
+                  ),
             )
           else
             playlist,
@@ -881,10 +1159,13 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
         playlists: playlists,
         loaded: true,
       );
-      await repo.savePlaylists(playlists);
+      await _persistCurrentPlaylists();
     } else if (entry.type == 'playlist') {
       final playlist = Playlist.fromJson(entry.data);
-      if (state.playlistById(playlist.id) == null) {
+      if (state.playlistById(playlist.id) != null) {
+        // As with media, leave the trash entry available for manual recovery.
+        return;
+      } else {
         final playlists = _refreshSmartPlaylists([
           ...state.playlists,
           playlist,
@@ -894,14 +1175,13 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
           playlists: playlists,
           loaded: true,
         );
-        await repo.savePlaylists(playlists);
+        await _persistCurrentPlaylists();
       }
     }
     await TrashStore().remove(entry.id);
   }
 
   List<String> _insertAt(List<String> source, String value, int index) {
-    if (source.contains(value)) return source;
     final result = [...source];
     result.insert(index.clamp(0, result.length), value);
     return result;
@@ -911,23 +1191,62 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     await addMediaToPlaylist(playlistId, [mediaId]);
   }
 
-  Future<void> addMediaToPlaylist(
+  Future<int> addMediaToPlaylist(
     String playlistId,
     List<String> mediaIds,
   ) async {
-    if (state.playlistById(playlistId)?.isSmart ?? true) return;
-    final toAdd = mediaIds.toSet();
+    final playlist = state.playlistById(playlistId);
+    if (playlist == null || playlist.isSmart) return 0;
+    // Playlist order is a sequence, so repeated IDs are valid entries. Keep
+    // the caller's order and multiplicity (including repeated Space items).
+    final additions = mediaIds.toList(growable: false);
+    if (additions.isEmpty) return 0;
     final p = state.playlists.map((pl) {
       if (pl.id != playlistId) return pl;
-      final additions = toAdd.where((id) => !pl.mediaIds.contains(id));
       return pl.copyWith(mediaIds: [...pl.mediaIds, ...additions]);
     }).toList();
     state = LibraryState(media: state.media, playlists: p, loaded: true);
-    await repo.savePlaylists(p);
+    await _persistCurrentPlaylists();
+    return additions.length;
   }
 
   Future<void> removeFromPlaylist(String playlistId, String mediaId) async {
-    await removeMediaFromPlaylist(playlistId, [mediaId]);
+    final playlist = state.playlistById(playlistId);
+    if (playlist == null || playlist.isSmart) return;
+    final index = playlist.mediaIds.indexOf(mediaId);
+    if (index < 0) return;
+    await removePlaylistEntryAt(playlistId, index);
+  }
+
+  Future<void> removePlaylistEntryAt(String playlistId, int index) async {
+    await removePlaylistEntriesAt(playlistId, [index]);
+  }
+
+  Future<void> removePlaylistEntriesAt(
+    String playlistId,
+    Iterable<int> indices,
+  ) async {
+    final playlist = state.playlistById(playlistId);
+    if (playlist == null || playlist.isSmart) return;
+    final validIndices = indices
+        .where((index) => index >= 0 && index < playlist.mediaIds.length)
+        .toSet();
+    if (validIndices.isEmpty) return;
+    final ids = [
+      for (var index = 0; index < playlist.mediaIds.length; index++)
+        if (!validIndices.contains(index)) playlist.mediaIds[index],
+    ];
+    final playlists = state.playlists
+        .map(
+          (item) => item.id == playlistId ? item.copyWith(mediaIds: ids) : item,
+        )
+        .toList();
+    state = LibraryState(
+      media: state.media,
+      playlists: playlists,
+      loaded: true,
+    );
+    await _persistCurrentPlaylists();
   }
 
   Future<void> removeMediaFromPlaylist(
@@ -948,7 +1267,7 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
         )
         .toList();
     state = LibraryState(media: state.media, playlists: p, loaded: true);
-    await repo.savePlaylists(p);
+    await _persistCurrentPlaylists();
   }
 
   Future<void> reorderPlaylist(String playlistId, int from, int to) async {
@@ -972,7 +1291,7 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
       playlists: playlists,
       loaded: true,
     );
-    await repo.savePlaylists(playlists);
+    await _persistCurrentPlaylists();
   }
 
   Future<void> reorderMedia(int from, int to) async {

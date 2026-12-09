@@ -8,6 +8,7 @@
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+#include "desktop_multi_window/desktop_multi_window_plugin.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -63,6 +64,22 @@ static void my_application_activate(GApplication* application) {
     gtk_window_set_title(window, "Yureru");
   }
 
+  // Load the same bundled Yureru artwork used by the desktop launchers. Find
+  // it relative to the executable so this works from Flatpak and extracted
+  // release bundles regardless of the current working directory.
+  g_autofree gchar* executable_path = g_file_read_link("/proc/self/exe", nullptr);
+  if (executable_path != nullptr) {
+    g_autofree gchar* executable_dir = g_path_get_dirname(executable_path);
+    g_autofree gchar* icon_path = g_build_filename(
+        executable_dir, "data", "flutter_assets", "assets", "brand", "y_app_icon.png",
+        nullptr);
+    if (g_file_test(icon_path, G_FILE_TEST_IS_REGULAR)) {
+      GError* icon_error = nullptr;
+      gtk_window_set_icon_from_file(window, icon_path, &icon_error);
+      if (icon_error != nullptr) g_error_free(icon_error);
+    }
+  }
+
   gtk_window_set_default_size(window, 1280, 720);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
@@ -85,6 +102,12 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  desktop_multi_window_plugin_set_window_created_callback(
+      [](FlPluginRegistry* registry) {
+        // This callback exposes the plugin registry, not the child GtkWindow.
+        // Window properties are configured through window_manager in Dart.
+        fl_register_plugins(registry);
+      });
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

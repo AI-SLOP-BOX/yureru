@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
@@ -8,13 +9,31 @@ import 'app_state.dart';
 import 'presentation/i18n.dart';
 import 'presentation/shell.dart';
 import 'presentation/theme.dart';
+import 'platform/desktop_pip_window.dart';
+import 'platform/desktop_pip_trace.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
+  traceDetachedPip('engine main entered args=${args.length}');
   WidgetsFlutterBinding.ensureInitialized();
+  Map<String, Object?>? childWindowArguments;
   if (Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
+    traceDetachedPip('engine initializing window manager');
     await windowManager.ensureInitialized();
+    traceDetachedPip('engine reading window arguments');
+    final controller = await WindowController.fromCurrentEngine();
+    childWindowArguments = detachedPipArguments(controller.arguments);
+    traceDetachedPip(
+      'engine window args read child=${childWindowArguments != null}',
+    );
   }
+  traceDetachedPip('engine initializing media kit');
   MediaKit.ensureInitialized();
+  traceDetachedPip('engine media kit initialized');
+  if (childWindowArguments != null) {
+    traceDetachedPip('engine starting detached PiP window');
+    await runDetachedPipWindow(childWindowArguments);
+    return;
+  }
   runApp(const ProviderScope(child: YureruApp()));
 }
 

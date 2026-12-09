@@ -1,8 +1,10 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <windows.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "desktop_multi_window/desktop_multi_window_plugin.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -25,6 +27,21 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  DesktopMultiWindowSetWindowCreatedCallback([](void* controller) {
+    auto* child_controller =
+        reinterpret_cast<flutter::FlutterViewController*>(controller);
+    // PiP is a utility window. Keep it out of the Windows task switcher and
+    // taskbar while preserving normal behavior for the main Yureru window.
+    HWND child_window = child_controller->view()->GetNativeWindow();
+    LONG_PTR extended_style = GetWindowLongPtr(child_window, GWL_EXSTYLE);
+    extended_style |= WS_EX_TOOLWINDOW;
+    extended_style &= ~static_cast<LONG_PTR>(WS_EX_APPWINDOW);
+    SetWindowLongPtr(child_window, GWL_EXSTYLE, extended_style);
+    SetWindowPos(child_window, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+    RegisterPlugins(child_controller->engine());
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

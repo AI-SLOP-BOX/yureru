@@ -15,25 +15,64 @@ class PlaybackShuffleButton extends ConsumerWidget {
     super.key,
     this.activeColor,
     this.inactiveColor,
+    this.iconSize = 20,
+    this.buttonWidth = 48,
+    this.buttonHeight = 48,
+    this.buttonPadding = const EdgeInsets.all(8),
+    this.buttonConstraints,
+    this.dotBottom = 18,
+    this.onToggle,
   });
   final Color? activeColor;
   final Color? inactiveColor;
+  final double iconSize;
+  final double? buttonWidth;
+  final double? buttonHeight;
+  final EdgeInsetsGeometry buttonPadding;
+  final BoxConstraints? buttonConstraints;
+  final double dotBottom;
+  final VoidCallback? onToggle;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final queue = ref.watch(queueProvider);
-    return IconButton(
-      tooltip: ref.tr('shuffle'),
-      isSelected: queue.shuffle,
-      icon: TransportIcon.shuffle(
-        size: 20,
-        color: queue.shuffle
-            ? activeColor ?? themeTextPrimary(context)
-            : inactiveColor ?? themeTextSub(context),
+    final shuffleColor = queue.shuffle
+        ? activeColor ?? themeTextPrimary(context)
+        : inactiveColor ?? themeTextSub(context);
+    return SizedBox(
+      width: buttonWidth,
+      height: buttonHeight,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          IconButton(
+            tooltip: ref.tr('shuffle'),
+            isSelected: queue.shuffle,
+            padding: buttonPadding,
+            constraints: buttonConstraints,
+            icon: TransportIcon.shuffle(size: iconSize, color: shuffleColor),
+            onPressed: queue.hasCurrent
+                ? () {
+                    onToggle?.call();
+                    ref.read(queueProvider.notifier).toggleShuffle();
+                  }
+                : null,
+          ),
+          if (queue.shuffle)
+            Positioned(
+              bottom: dotBottom,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: shuffleColor,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const SizedBox(width: 5, height: 5),
+                ),
+              ),
+            ),
+        ],
       ),
-      onPressed: queue.hasCurrent
-          ? ref.read(queueProvider.notifier).toggleShuffle
-          : null,
     );
   }
 }

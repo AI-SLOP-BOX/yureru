@@ -42,11 +42,11 @@ class LicensesScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 12),
           _LicenseEntry(
-            title: 'ffmpeg_kit_flutter_new_full',
+            title: 'ffmpeg_kit_flutter_new_video',
             license: 'LGPL-3.0',
             details: ref.tr('license_ffmpeg_pip_details'),
             action: const SelectableText(
-              'https://pub.dev/packages/ffmpeg_kit_flutter_new_full\n'
+              'https://pub.dev/packages/ffmpeg_kit_flutter_new_video\n'
               'https://github.com/sk3llo/ffmpeg_kit_flutter',
             ),
           ),

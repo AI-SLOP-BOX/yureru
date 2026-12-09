@@ -24,7 +24,7 @@ class Yureru < Formula
     SH
     chmod 0755, (bin / "yureru")
 
-    icon = libexec / "data/flutter_assets/assets/yureru_logo.png"
+    icon = libexec / "data/flutter_assets/assets/brand/y_app_icon.png"
     odie "The release bundle is missing the Yureru icon" unless icon.file?
     (share / "icons/hicolor/512x512/apps").install icon => "dev.yureru.yureru.png"
     (share / "applications/dev.yureru.yureru.desktop").write <<~DESKTOP

@@ -19,6 +19,7 @@ import '../widgets/app_svg_icon.dart';
 import '../widgets/page_header.dart';
 import '../widgets/semantics_safe_slider.dart';
 import 'imported_media_screen.dart';
+import 'equalizer_screen.dart';
 import 'settings_library_screen.dart';
 import 'settings_lyrics_screen.dart';
 import 'licenses_screen.dart';
@@ -275,6 +276,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     value: MediaImagePriority.thumbnailFirst,
                     label: Text(ref.tr('image_priority_thumbnail')),
                   ),
+                  if (screen == MediaImageContext.home)
+                    ButtonSegment(
+                      value: MediaImagePriority.followPlayer,
+                      label: Text(ref.tr('image_priority_follow_player')),
+                    ),
                 ],
                 selected: {
                   imagePriorities[screen] ??
@@ -402,10 +408,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ListTile(
             leading: const AppSvgIcon('settings_folder'),
             title: Text(ref.tr('import_video')),
-            subtitle: Text(ref.tr('library_management_desc')),
+            subtitle: Text(ref.tr('import_video_desc')),
             trailing: const AppSvgIcon('chevron_right', size: 20),
             contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-            onTap: () => SettingsScreenActions.openLibraryManagement(context),
+            onTap: () =>
+                LibraryManagementScreen.chooseImportMethod(context, ref),
           ),
           ListTile(
             leading: const Icon(Icons.devices_rounded),
@@ -433,6 +440,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ],
       ),
+      _SettingsGroup(
+        id: 'settings_library_management',
+        icon: 'settings_folder',
+        description: ref.tr('organize_library_desc'),
+        title: ref.tr('library_management'),
+        children: [
+          ListTile(
+            leading: const Icon(Icons.library_books_outlined),
+            title: Text(ref.tr('library_management')),
+            subtitle: Text(ref.tr('library_management_desc')),
+            trailing: const AppSvgIcon('chevron_right', size: 20),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const LibraryManagementScreen(),
+              ),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.rule_folder_outlined),
+            title: Text(ref.tr('organize_library')),
+            subtitle: Text(ref.tr('organize_library_desc')),
+            trailing: const AppSvgIcon('chevron_right', size: 20),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const LibraryCleanupScreen(),
+              ),
+            ),
+          ),
+        ],
+      ),
       if (Platform.isMacOS)
         _SettingsGroup(
           id: 'settings_default_media_player',
@@ -446,10 +485,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               subtitle: Text(ref.tr('default_media_player_desc')),
               onTap: () async {
                 try {
-                  await SettingsScreenActions.setAsDefaultMediaPlayer();
+                  final result =
+                      await SettingsScreenActions.setAsDefaultMediaPlayer();
                   if (!context.mounted) return;
+                  final assigned = result?['assigned'] as int? ?? 0;
+                  final keptExisting = result?['keptExisting'] as int? ?? 0;
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(ref.tr('default_media_player_set'))),
+                    SnackBar(
+                      content: Text(
+                        assigned == 0
+                            ? ref.tr('default_media_player_unchanged')
+                            : ref
+                                  .tr('default_media_player_set')
+                                  .replaceAll('{assigned}', '$assigned')
+                                  .replaceAll('{kept}', '$keptExisting'),
+                      ),
+                    ),
                   );
                 } on PlatformException catch (error) {
                   if (!context.mounted) return;
@@ -543,16 +594,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   title: Text(ref.tr('video_lyrics_size')),
                   trailing: Text('${videoLyricsSettings.fontSize.round()}'),
                 ),
-                Slider(
-                  value: videoLyricsSettings.fontSize,
-                  min: 16,
-                  max: 56,
-                  divisions: 40,
-                  onChanged: (size) => ref
-                      .read(videoLyricsSettingsProvider.notifier)
-                      .update(videoLyricsSettings.copyWith(fontSize: size)),
-                  onChangeEnd: (_) =>
-                      ref.read(videoLyricsSettingsProvider.notifier).persist(),
+                semanticsSafeSlider(
+                  Slider(
+                    value: videoLyricsSettings.fontSize,
+                    min: 16,
+                    max: 56,
+                    divisions: 40,
+                    onChanged: (size) => ref
+                        .read(videoLyricsSettingsProvider.notifier)
+                        .update(videoLyricsSettings.copyWith(fontSize: size)),
+                    onChangeEnd: (_) => ref
+                        .read(videoLyricsSettingsProvider.notifier)
+                        .persist(),
+                  ),
                 ),
                 Padding(
                   padding: const EdgeInsets.only(top: 8, bottom: 4),
@@ -846,6 +900,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ? ref.read(audioSettingsProvider.notifier).setEnabled
                 : null,
           ),
+          ListTile(
+            leading: const Icon(Icons.tune_rounded),
+            title: Text(ref.tr('equalizer')),
+            subtitle: Text(ref.tr('equalizer_desc')),
+            trailing: const AppSvgIcon('chevron_right', size: 20),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const EqualizerScreen()),
+            ),
+          ),
         ],
       ),
       _SettingsGroup(
@@ -895,6 +958,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           description: ref.tr('settings_shortcuts_hint'),
           title: ref.tr('settings_shortcuts'),
           children: [
+            ListTile(
+              leading: const AppSvgIcon('selection_multiple', size: 22),
+              title: Text(ref.tr('select_multiple')),
+              subtitle: Text(
+                '${ref.tr('selection_shortcuts')}\n'
+                '${ref.tr('selection_all_shortcut')}',
+              ),
+              isThreeLine: true,
+            ),
             for (final action in AppShortcutAction.values)
               ListTile(
                 title: Text(ref.tr(shortcutActionName(action))),
@@ -933,6 +1005,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           title: ref.tr('extension_settings'),
           children: const [ExtensionSettingsCatalog()],
         ),
+      _SettingsGroup(
+        id: 'settings_extensions',
+        icon: 'settings_tune',
+        description: ref.tr('extensions_intro'),
+        title: ref.tr('extensions'),
+        children: [
+          ListTile(
+            leading: const Icon(Icons.extension_outlined),
+            title: Text(ref.tr('extensions')),
+            subtitle: Text(ref.tr('extensions_intro')),
+            trailing: const AppSvgIcon('chevron_right', size: 20),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            onTap: () => SettingsScreenActions.openExtensions(context),
+          ),
+        ],
+      ),
       _SettingsGroup(
         id: 'settings_app',
         icon: 'settings_info',
@@ -1004,14 +1092,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             contentPadding: const EdgeInsets.symmetric(horizontal: 16),
             onTap: () => SettingsScreenActions.openLicenses(context),
           ),
-          ListTile(
-            leading: const Icon(Icons.extension_outlined),
-            title: Text(ref.tr('extensions')),
-            subtitle: Text(ref.tr('extensions_intro')),
-            trailing: const AppSvgIcon('chevron_right', size: 20),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-            onTap: () => SettingsScreenActions.openExtensions(context),
-          ),
         ],
       ),
     ];
@@ -1032,12 +1112,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             constraints: const BoxConstraints(maxWidth: 1040),
             child: ListView(
               key: ValueKey('settings-list-${_section ?? 'all'}'),
-              padding: EdgeInsets.fromLTRB(
-                wide ? 28 : 16,
-                0,
-                wide ? 28 : 16,
-                40,
-              ),
+              padding: EdgeInsets.fromLTRB(wide ? 0 : 16, 0, wide ? 0 : 16, 40),
               children: [
                 for (final group in visible) ...[
                   group,
@@ -1323,12 +1398,13 @@ class _SettingsGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      decoration: BoxDecoration(
-        color: themeCard(context),
+    return Material(
+      color: themeCard(context),
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: themeBorder(context)),
+        side: BorderSide(color: themeBorder(context)),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1603,14 +1679,10 @@ class SettingsScreenActions {
   );
   static final Future<PackageInfo> packageInfo = PackageInfo.fromPlatform();
 
-  static Future<void> setAsDefaultMediaPlayer() =>
-      _defaultMediaPlayerChannel.invokeMethod<void>('setAsDefaultMediaPlayer');
-
-  static void openLibraryManagement(BuildContext context) {
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => const LibraryManagementScreen()));
-  }
+  static Future<Map<String, dynamic>?> setAsDefaultMediaPlayer() =>
+      _defaultMediaPlayerChannel.invokeMapMethod<String, dynamic>(
+        'setAsDefaultMediaPlayer',
+      );
 
   static void openYureruConnect(BuildContext context) {
     Navigator.of(

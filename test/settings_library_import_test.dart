@@ -20,6 +20,7 @@ class _FakeImporter extends VideoImporter {
   Future<List<MediaItem>> pickAndImport({
     bool copyIntoApp = true,
     Set<String> skipSourcePaths = const {},
+    Future<void> Function(List<String> paths)? onPathsSelected,
     void Function(int done, int total)? onProgress,
     Future<String?> Function()? requestArtistOverride,
   }) {
@@ -41,6 +42,32 @@ class _FakeImporter extends VideoImporter {
   }
 }
 
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  @override
+  Future<Map<String, String>> addMedia(List<MediaItem> items) async {
+    final byPath = {for (final item in state.media) item.localPath: item};
+    final accepted = <MediaItem>[];
+    final mappings = <String, String>{};
+    for (final item in items) {
+      final existing = byPath[item.sourcePath ?? item.localPath];
+      if (existing != null) {
+        mappings[item.id] = existing.id;
+      } else {
+        accepted.add(item);
+        mappings[item.id] = item.id;
+      }
+    }
+    state = LibraryState(
+      media: [...state.media, ...accepted],
+      playlists: state.playlists,
+      loaded: true,
+    );
+    return mappings;
+  }
+}
+
 Future<void> _pump(WidgetTester tester, VideoImporter importer) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -48,10 +75,20 @@ Future<void> _pump(WidgetTester tester, VideoImporter importer) async {
         activeLanguageCodeProvider.overrideWithValue('ja'),
         importerProvider.overrideWithValue(importer),
         repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+        libraryProvider.overrideWith(
+          (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+        ),
       ],
       child: const MaterialApp(home: LibraryManagementScreen()),
     ),
   );
+}
+
+Future<void> _chooseImport(WidgetTester tester, String label) async {
+  await tester.tap(find.text('動画をインポート'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(label));
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -69,8 +106,7 @@ void main() {
     );
     await _pump(tester, fake);
 
-    await tester.tap(find.text('動画をインポート'));
-    await tester.pumpAndSettle();
+    await _chooseImport(tester, '動画ファイルを選んでコピー');
 
     expect(fake.calls, 1);
     expect(find.text('1本をインポートしました'), findsOneWidget);
@@ -82,8 +118,7 @@ void main() {
     final fake = _FakeImporter(fileResult: () async => const []);
     await _pump(tester, fake);
 
-    await tester.tap(find.text('動画をインポート'));
-    await tester.pumpAndSettle();
+    await _chooseImport(tester, '動画ファイルを選んでコピー');
 
     expect(fake.calls, 1);
     expect(find.byType(SnackBar), findsNothing);
@@ -94,8 +129,7 @@ void main() {
     final fake = _FakeImporter(fileResult: () async => throw Exception('boom'));
     await _pump(tester, fake);
 
-    await tester.tap(find.text('動画をインポート'));
-    await tester.pumpAndSettle();
+    await _chooseImport(tester, '動画ファイルを選んでコピー');
 
     expect(fake.calls, 1);
     expect(find.textContaining('インポートに失敗しました'), findsOneWidget);
@@ -111,8 +145,7 @@ void main() {
     );
     await _pump(tester, fake);
 
-    await tester.tap(find.text('フォルダからインポート'));
-    await tester.pumpAndSettle();
+    await _chooseImport(tester, 'フォルダからインポート');
 
     expect(fake.folderCalls, 1);
     expect(find.text('2本をインポートしました'), findsOneWidget);
@@ -124,8 +157,7 @@ void main() {
     final fake = _FakeImporter(folderResult: () async => null);
     await _pump(tester, fake);
 
-    await tester.tap(find.text('フォルダからインポート'));
-    await tester.pumpAndSettle();
+    await _chooseImport(tester, 'フォルダからインポート');
 
     expect(fake.folderCalls, 1);
     expect(find.byType(SnackBar), findsNothing);
@@ -145,8 +177,7 @@ void main() {
     );
     await _pump(tester, fake);
 
-    await tester.tap(find.text('フォルダを参照追加'));
-    await tester.pumpAndSettle();
+    await _chooseImport(tester, 'フォルダを参照追加');
 
     expect(fake.folderCalls, 1);
     expect(find.text('1本を参照追加しました（コピーなし）'), findsOneWidget);

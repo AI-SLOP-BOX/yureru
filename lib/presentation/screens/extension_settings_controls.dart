@@ -7,6 +7,7 @@ import '../../extensions/extension_manifest.dart';
 import '../../extensions/extension_registry.dart';
 import '../../extensions/extension_runtime.dart';
 import '../i18n.dart';
+import '../widgets/semantics_safe_slider.dart';
 
 class ExtensionSettingsCatalog extends ConsumerWidget {
   const ExtensionSettingsCatalog({super.key});
@@ -252,14 +253,16 @@ class _PersistentExtensionSettingState
             children: [
               Text('$label · ${current.toStringAsFixed(2)}'),
               if (description != null) Text(description),
-              Slider(
-                min: min,
-                max: max,
-                value: current,
-                onChanged: snapshot.connectionState == ConnectionState.done
-                    ? (next) => _saveDebounceValue(next)
-                    : null,
-                onChangeEnd: (next) => unawaited(_save(next)),
+              semanticsSafeSlider(
+                Slider(
+                  min: min,
+                  max: max,
+                  value: current,
+                  onChanged: snapshot.connectionState == ConnectionState.done
+                      ? (next) => _saveDebounceValue(next)
+                      : null,
+                  onChangeEnd: (next) => unawaited(_save(next)),
+                ),
               ),
             ],
           ),

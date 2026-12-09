@@ -12,7 +12,7 @@ const Map<String, String> deBase = {
   'temporary_playback': 'Temporäre Wiedergabe • Nicht gespeichert',
   'app_title': 'Yureru',
   'library': 'Mediathek',
-  'all_videos': 'Titel',
+  'all_videos': 'Videos',
   'playlists': 'Playlists',
   'settings': 'Einstellungen',
   'new_playlist': 'Neue Playlist',
@@ -70,7 +70,9 @@ const Map<String, String> deBase = {
   'default_media_player': 'Standard-Mediaplayer',
   'default_media_player_desc': 'Nur für Audio- und Videodateien',
   'set_default_media_player': 'Yureru als Standardplayer festlegen',
-  'default_media_player_set': 'Standardplayer wurde aktualisiert',
+  'default_media_player_set':
+      'Yureru ist jetzt Standard für {assigned} Formate. Bei {kept} Formaten bleibt die bisherige App',
+  'default_media_player_unchanged': 'Standard-Apps wurden nicht geändert',
   'default_media_player_failed': 'Aktualisierung fehlgeschlagen: {error}',
 };
 
@@ -199,6 +201,7 @@ const Map<String, String> deFeature = {
   'image_priority_by_screen': 'Je nach Ansicht',
   'image_priority_artwork': 'Cover',
   'image_priority_thumbnail': 'Vorschaubild',
+  'image_priority_follow_player': 'Player-Modus',
   'image_priority_home': 'Startseite',
   'image_priority_playlists': 'Wiedergabelisten',
   'image_priority_albums': 'Alben',
@@ -308,6 +311,7 @@ const Map<String, String> deExtra = {
       'Diese Playlist ist leer\nWähle im Menü „Videos hinzufügen“, um Inhalte aus der Mediathek hinzuzufügen',
   'no_playlist_matches': 'Keine Videos entsprechen „{query}“',
   'add_from_library': 'Aus Mediathek hinzufügen',
+  'add_another_playlist_copy': 'Ein weiteres Exemplar zur Playlist hinzufügen',
   'video': 'Video',
   'added_media_title': '„{title}“ hinzugefügt',
   'add_videos': 'Videos hinzufügen',
@@ -337,6 +341,9 @@ const Map<String, String> deLibrary = {
   'select_all': 'Alle sichtbaren auswählen',
   'clear_selection': 'Auswahl aufheben',
   'select_multiple': 'Mehrfachauswahl',
+  'selection_shortcuts':
+      'Umschalt-Klick: Bereich auswählen · Esc: Auswahl aufheben',
+  'selection_all_shortcut': '⌘A / Strg+A: Diese Liste vollständig auswählen',
   'bulk_edit_creator': 'Künstler gesammelt bearbeiten',
   'no_media': 'Keine Medien in der Mediathek',
   'search_media': 'Titel und Künstler suchen',

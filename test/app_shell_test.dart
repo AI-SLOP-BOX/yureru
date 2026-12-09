@@ -71,6 +71,17 @@ class _LaggingSeekEngine extends FakePlaybackEngine {
   }
 }
 
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  @override
+  Future<void> load() async {
+    final media = await repo.loadMedia();
+    final playlists = await repo.loadPlaylists();
+    state = LibraryState(media: media, playlists: playlists, loaded: true);
+  }
+}
+
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
@@ -103,6 +114,9 @@ void main() {
         overrides: [
           activeLanguageCodeProvider.overrideWithValue('ja'),
           repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+          libraryProvider.overrideWith(
+            (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+          ),
           engineProvider.overrideWithValue(fake),
         ],
         child: MaterialApp(
@@ -165,7 +179,8 @@ void main() {
       nextMedia.id,
     ], shuffle: false);
     c.read(viewingPlayerProvider.notifier).state = true;
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     final queuePanel = find.byType(QueuePanel);
     expect(tester.getRect(queuePanel).left, greaterThanOrEqualTo(1440));
@@ -177,16 +192,26 @@ void main() {
     );
 
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: const Offset(1439, 200));
-    await mouse.moveTo(const Offset(1439, 200));
-    await tester.pumpAndSettle();
+    final revealTarget = find.byKey(const ValueKey('desktop-queue-reveal'));
+    final revealPoint = tester.getRect(revealTarget).center;
+    await mouse.addPointer(location: const Offset(1200, 200));
+    await mouse.moveTo(const Offset(1200, 200));
+    await tester.pump();
+    await mouse.moveTo(revealPoint);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(c.read(queueVisibleProvider), isTrue);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('desktop-queue-overlay'))).left,
+      lessThan(1440),
+    );
     expect(tester.getRect(queuePanel).left, lessThan(1440));
 
     // The explicit queue button is only available while watching a video.
     final pinButton = find.byTooltip('再生キューを固定');
     expect(pinButton, findsOneWidget);
     await tester.tap(pinButton);
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(c.read(queueVisibleProvider), isTrue);
     final topbarInsets = find.byKey(
       const ValueKey('shell-topbar-chrome-insets'),
@@ -201,26 +226,36 @@ void main() {
     expect(tester.getRect(queuePanel).left, lessThan(1440));
 
     // The pinned panel remains interactive, including selecting a queue row.
-    await tester.tap(find.byKey(ValueKey('queue-${nextMedia.id}')));
-    await tester.pumpAndSettle();
+    final nextContentsTab = find.text('次のコンテンツ').last;
+    expect(nextContentsTab, findsOneWidget);
+    await tester.tap(nextContentsTab);
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(QueuePanel),
+        matching: find.text(nextMedia.title),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
     expect(c.read(queueProvider).currentId, nextMedia.id);
 
     // Browsing hides the queue, but its explicit pin survives the transition.
-    await mouse.moveTo(const Offset(1, 200));
-    await tester.pumpAndSettle();
+    await mouse.moveTo(const Offset(10, 200));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     final openPanelInsets =
         tester.widget<AnimatedPadding>(topbarInsets).padding as EdgeInsets;
     expect(openPanelInsets.left, greaterThan(16));
     expect(openPanelInsets.right, 16);
     await tester.tap(find.byIcon(Icons.video_library_rounded));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(c.read(queueVisibleProvider), isFalse);
     expect(find.byTooltip('再生キューを固定'), findsNothing);
     expect(find.byType(PlayerCard), findsNothing);
 
     // Returning to the player restores the pinned queue.
     c.read(viewingPlayerProvider.notifier).state = true;
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(c.read(queueVisibleProvider), isTrue);
     expect(find.byTooltip('再生キューの固定を解除'), findsOneWidget);
     expect(tester.getRect(queuePanel).left, lessThan(1440));
@@ -339,7 +374,7 @@ void main() {
       expect(find.text('1.0x'), findsWidgets);
       // No floating/overlay + buttons anywhere (import/add stays in settings)
       expect(find.byType(FloatingActionButton), findsNothing);
-      expect(find.byTooltip('新規プレイリスト'), findsOneWidget);
+      expect(find.byTooltip('新規再生リスト'), findsOneWidget);
     },
   );
 
@@ -356,11 +391,13 @@ void main() {
     c.read(queueProvider.notifier).start([media.id], shuffle: false);
     final engine = c.read(engineProvider) as FakePlaybackEngine;
     await engine.play();
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     // Starting the first queue item opens the player; force the browse state
     // only after that listener has run to exercise the persistent browse bar.
     c.read(viewingPlayerProvider.notifier).state = false;
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(
       tester.widget<TransportBar>(find.byType(TransportBar)).transportOnly,
       isFalse,
@@ -478,7 +515,7 @@ void main() {
     final nextContents = find.byKey(
       const ValueKey('compact-next-content-button'),
     );
-    final visual = find.byKey(const ValueKey('compact-player-visual'));
+    final visual = find.byKey(const ValueKey('compact-player'));
     final visualSizeBeforeQueue = tester.getSize(visual);
     final visualTopBeforeQueue = tester.getTopLeft(visual).dy;
     expect(find.byIcon(Icons.queue_music_rounded), findsNothing);
@@ -544,7 +581,7 @@ void main() {
     );
 
     // Artwork fills and crops inside exactly the same frame as the video.
-    final visual = find.byKey(const ValueKey('compact-player-visual'));
+    final visual = find.byKey(const ValueKey('compact-player-visual-frame'));
     final videoSize = tester.getSize(visual);
     c.read(playerViewModeProvider.notifier).state = PlayerViewMode.image;
     await tester.pump();
@@ -573,10 +610,16 @@ void main() {
     c.read(queueProvider.notifier).start([media.id], shuffle: false);
     c.read(viewingPlayerProvider.notifier).state = true;
     c.read(playerViewModeProvider.notifier).state = PlayerViewMode.image;
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     final surface = tester.widget<Container>(
-      find.byKey(const ValueKey('compact-player-visual-surface')),
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('compact-player-visual-frame')),
+            matching: find.byType(Container),
+          )
+          .first,
     );
     expect(
       (surface.decoration! as BoxDecoration).color,
@@ -602,7 +645,8 @@ void main() {
       c.read(queueProvider.notifier).start([media.id], shuffle: false);
       c.read(viewingPlayerProvider.notifier).state = true;
       c.read(playerViewModeProvider.notifier).state = PlayerViewMode.image;
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
       final shell = tester.widget<Scaffold>(
         find.byKey(const ValueKey('wide-app-shell')),
@@ -791,7 +835,7 @@ void main() {
     await pumpShell(tester);
     await tester.tap(find.byKey(const ValueKey('desktop-sidebar-toggle')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('新規プレイリスト'));
+    await tester.tap(find.byTooltip('新規再生リスト'));
     await tester.pumpAndSettle();
     final dialogField = find.descendant(
       of: find.byType(AlertDialog),
@@ -1179,7 +1223,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byType(PlayerCard), findsOneWidget);
     // Browse away, then come back via the transport now-playing info.
-    await tester.tap(find.text('すべての動画'));
+    await tester.tap(find.text('動画一覧'));
     await tester.pumpAndSettle();
     expect(find.byType(VideosScreen), findsOneWidget);
     await tester.tap(
@@ -1250,18 +1294,25 @@ void main() {
     final loadedUri = fake.loaded?.uri;
     expect(loadedUri, '/tmp/t.mp4');
     // Switch to image mode: engine untouched, mode flipped.
-    await tester.tap(find.text('画像'));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(find.text('ジャケット')));
+    await mouse.moveTo(tester.getCenter(find.text('ジャケット')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('ジャケット'));
     await tester.pump();
     expect(container.read(playerViewModeProvider), PlayerViewMode.image);
     expect(fake.loaded?.uri, loadedUri);
     expect(fake.playCalls, 0);
     expect(find.byType(PlayerCard), findsOneWidget);
     // Back to media.
-    await tester.tap(find.text('メディア'));
+    await mouse.moveTo(tester.getCenter(find.text('動画')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('動画'));
     await tester.pump();
     expect(container.read(playerViewModeProvider), PlayerViewMode.media);
     expect(fake.loaded?.uri, loadedUri);
     expect(tester.takeException(), isNull);
+    await mouse.removePointer();
   });
 
   testWidgets('browsing away to videos hides queue, player keeps content', (
@@ -1279,7 +1330,7 @@ void main() {
     expect(find.byType(PlayerCard), findsOneWidget);
     expect(find.text('次のコンテンツ'), findsOneWidget);
     // Browsing away to videos automatically hides queue
-    await tester.tap(find.text('すべての動画'));
+    await tester.tap(find.text('動画一覧'));
     await tester.pumpAndSettle();
     expect(find.text('次のコンテンツ'), findsNothing);
     await tester.tap(
@@ -1345,15 +1396,13 @@ void main() {
       MediaItem(title: 'A動画', localPath: '/tmp/a.mp4', createdAt: now),
     ]);
     await c.read(libraryProvider.notifier).load();
-    await tester.tap(find.text('すべての動画'));
+    await tester.tap(find.text('動画一覧'));
     await tester.pumpAndSettle();
     double dy(String t) => tester.getTopLeft(find.text(t)).dy;
     expect(dy('B動画'), lessThan(dy('A動画')));
     await tester.tap(find.byTooltip('並び替え'));
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.widgetWithText(CheckedPopupMenuItem<VideosSort>, '名前順'),
-    );
+    await tester.tap(find.text('名前順').last);
     await tester.pumpAndSettle();
     expect(dy('A動画'), lessThan(dy('B動画')));
     expect(tester.takeException(), isNull);
@@ -1364,7 +1413,7 @@ void main() {
       tester,
       MediaItem(title: 'テスト動画', localPath: '/tmp/t.mp4'),
     );
-    await tester.tap(find.text('すべての動画'));
+    await tester.tap(find.text('動画一覧'));
     await tester.pumpAndSettle();
     c.read(queueProvider.notifier).start([
       c.read(libraryProvider).media.single.id,
@@ -1372,7 +1421,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     // Back to the list while playing: row marked, player reachable.
-    await tester.tap(find.text('すべての動画').first);
+    await tester.tap(find.text('動画一覧').first);
     await tester.pumpAndSettle();
     expect(
       find.descendant(
@@ -1414,7 +1463,7 @@ void main() {
       tester,
       MediaItem(title: 'テスト動画', localPath: '/tmp/t.mp4'),
     );
-    await tester.tap(find.text('すべての動画'));
+    await tester.tap(find.text('動画一覧'));
     await tester.pumpAndSettle();
     expect(find.byType(VideosScreen), findsOneWidget);
     expect(

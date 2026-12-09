@@ -136,7 +136,7 @@ void main() {
         await tester.tap(imagePriorityCategory);
         await tester.pumpAndSettle();
         expect(find.text('ホーム'), findsOneWidget);
-        expect(find.text('プレイリスト'), findsOneWidget);
+        expect(find.text('再生リスト'), findsOneWidget);
         expect(find.text('アルバム'), findsOneWidget);
 
         await tester.tap(find.text('サムネイル').first);

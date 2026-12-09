@@ -16,6 +16,14 @@ class _Repository extends InMemoryLibraryRepository {
   }
 }
 
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  void setMediaForUiTest(List<MediaItem> media) {
+    state = LibraryState(media: media, loaded: true);
+  }
+}
+
 void main() {
   testWidgets(
     'failed save keeps dialog and edits, retry can explicitly clear one field',
@@ -25,6 +33,9 @@ void main() {
         ProviderScope(
           overrides: [
             repositoryProvider.overrideWithValue(repo),
+            libraryProvider.overrideWith(
+              (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+            ),
             activeLanguageCodeProvider.overrideWithValue('ja'),
           ],
           child: MaterialApp(
@@ -43,7 +54,7 @@ void main() {
       final container = ProviderScope.containerOf(
         tester.element(find.byType(Scaffold)),
       );
-      await container.read(libraryProvider.notifier).addMedia([
+      final items = [
         MediaItem(
           id: 'a',
           title: 'A',
@@ -60,7 +71,10 @@ void main() {
           artist: 'Guest',
           localPath: '/b',
         ),
-      ]);
+      ];
+      await repo.saveMedia(items);
+      (container.read(libraryProvider.notifier) as _TestLibraryNotifier)
+          .setMediaForUiTest(items);
       await tester.tap(find.text('Edit'));
       await tester.pumpAndSettle();
       await tester.tap(find.byType(CheckboxListTile).at(1));

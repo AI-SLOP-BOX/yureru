@@ -10,11 +10,13 @@ import '../../library/media_order.dart';
 import '../../domain/creator_names.dart';
 import '../../playback/playback_controller.dart';
 import '../i18n.dart';
+import '../selection_range.dart';
 import '../../library/media_collections.dart';
 import 'collection_browser.dart';
 import '../widgets/app_svg_icon.dart';
 import '../theme.dart';
 import '../widgets/page_header.dart';
+import '../widgets/playlist_actions_menu.dart';
 import '../widgets/duration_text.dart';
 import '../widgets/thumb_image.dart';
 import '../widgets/media_shelf.dart';
@@ -32,6 +34,10 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   int _section = 0;
+  bool _selectionMode = false;
+  final Set<String> _selectedIds = <String>{};
+  String? _selectionAnchor;
+  List<String> _selectionOrder = const [];
   static const _emptyLibraryGuideKey = 'yureru.empty_library_guide_seen_v1';
   final _libraryActionKey = GlobalKey();
   OverlayEntry? _libraryGuideEntry;
@@ -116,9 +122,99 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
   }
 
+  /// Open the manager as a child page of Library, keeping Settings separate.
   void _openLibraryManagement() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const LibraryManagementScreen()),
+    );
+  }
+
+  void _toggleSelected(String id) {
+    setState(() {
+      _selectionMode = true;
+      _selectionAnchor = toggleSelectionInRange(
+        selected: _selectedIds,
+        order: _selectionOrder,
+        id: id,
+        anchor: _selectionAnchor,
+        shift: isShiftSelectionPressed,
+      );
+    });
+  }
+
+  void _toggleShelfSelection(String id, List<MediaItem> items) {
+    _selectionOrder = [for (final item in items) item.id];
+    _toggleSelected(id);
+  }
+
+  void _leaveSelection() {
+    setState(() {
+      _selectionMode = false;
+      _selectedIds.clear();
+      _selectionAnchor = null;
+    });
+  }
+
+  void _addSelectedToSpace() {
+    if (_selectedIds.isEmpty) return;
+    final ids = _selectedIds.toList();
+    final current = ref.read(temporarySpaceProvider);
+    ref.read(temporarySpaceProvider.notifier).state = [...current, ...ids];
+    _leaveSelection();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ref
+              .tr('added_to_temporary_space_count')
+              .replaceAll('{count}', '${ids.length}'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _addSelectedToPlaylist() async {
+    final ids = _selectedIds.toList();
+    if (ids.isEmpty) return;
+    final playlists = ref
+        .read(libraryProvider)
+        .playlists
+        .where((playlist) => !playlist.isSmart)
+        .toList();
+    if (playlists.isEmpty) return;
+    final playlistId = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final playlist in playlists)
+              ListTile(
+                title: Text(displayTitle(playlist.name)),
+                subtitle: Text(ref.tracksCount(playlist.mediaIds.length)),
+                onTap: () => Navigator.pop(sheetContext, playlist.id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (playlistId == null || !mounted) return;
+    await ref
+        .read(libraryProvider.notifier)
+        .addMediaToPlaylist(playlistId, ids);
+    if (!mounted) return;
+    _leaveSelection();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ref
+              .tr('added_to_playlist')
+              .replaceAll(
+                '{name}',
+                playlists.firstWhere((p) => p.id == playlistId).name,
+              ),
+        ),
+      ),
     );
   }
 
@@ -147,19 +243,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final query = ref.watch(searchQueryProvider).trim().toLowerCase();
     if (!lib.loaded) return const Center(child: CircularProgressIndicator());
     if (_section != 0) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          PageHeader(title: ref.tr('library')),
-          _sections(),
-          Expanded(
-            child: CollectionBrowser(
-              kind: _section == 1
-                  ? CollectionKind.albums
-                  : CollectionKind.artists,
+      return SelectionShortcutRegion(
+        onClear: _leaveSelection,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            PageHeader(title: ref.tr('library')),
+            _sections(),
+            Expanded(
+              child: CollectionBrowser(
+                kind: _section == 1
+                    ? CollectionKind.albums
+                    : CollectionKind.artists,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     }
     final playlists = lib.playlists
@@ -225,202 +324,294 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ? '${ref.tracksCount(matchingSongs.length)} • ${ref.playlistsCount(playlists.length)}'
         : '${ref.tracksCount(lib.savedMedia.length)}${playlists.isEmpty ? '' : ' • ${ref.playlistsCount(playlists.length)}'}';
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        PageHeader(title: ref.tr('library'), trailing: headerTrailing),
-        _sections(),
-        Expanded(
-          child: Scrollbar(
-            controller: _libraryScrollController,
-            thumbVisibility: true,
-            interactive: true,
-            child: CustomScrollView(
+    return SelectionShortcutRegion(
+      onClear: _leaveSelection,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          PageHeader(
+            title: ref.tr('library'),
+            trailing: headerTrailing,
+            actions: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_selectionMode) ...[
+                  Tooltip(
+                    message: ref.tr('selection_shortcuts'),
+                    child: Chip(
+                      label: Text(
+                        ref
+                            .tr('selected_count')
+                            .replaceAll('{count}', '${_selectedIds.length}'),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: ref.tr('clear_selection'),
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: _leaveSelection,
+                  ),
+                ] else
+                  IconButton(
+                    tooltip: ref.tr('select_multiple'),
+                    icon: const Icon(Icons.checklist_rounded),
+                    onPressed: () => setState(() => _selectionMode = true),
+                  ),
+              ],
+            ),
+          ),
+          if (_selectionMode)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: _selectedIds.isEmpty
+                        ? null
+                        : () => unawaited(_addSelectedToPlaylist()),
+                    icon: const Icon(Icons.playlist_add_rounded, size: 18),
+                    label: Text(ref.tr('add_playlist')),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: _selectedIds.isEmpty
+                        ? null
+                        : _addSelectedToSpace,
+                    icon: const Icon(Icons.space_dashboard_outlined, size: 18),
+                    label: Text(ref.tr('add_to_temporary_space')),
+                  ),
+                ],
+              ),
+            ),
+          _sections(),
+          Expanded(
+            child: Scrollbar(
               controller: _libraryScrollController,
-              primary: false,
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
-                if (query.isEmpty) ...[
-                  if (recentlyPlayed.isNotEmpty)
+              thumbVisibility: true,
+              interactive: true,
+              child: CustomScrollView(
+                controller: _libraryScrollController,
+                primary: false,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  if (query.isEmpty) ...[
+                    if (recentlyPlayed.isNotEmpty)
+                      SliverToBoxAdapter(
+                        child: MediaShelf(
+                          key: const ValueKey('home-recently-played'),
+                          title: ref.tr('recently_played'),
+                          items: recentlyPlayed,
+                          enableTrackActions: true,
+                          seeAllLabel: ref.tr('see_all'),
+                          onPlay: (media) =>
+                              _playCollection(recentlyPlayed, media),
+                          selectionMode: _selectionMode,
+                          selectedIds: _selectedIds,
+                          onToggle: (id) =>
+                              _toggleShelfSelection(id, recentlyPlayed),
+                          onSeeAll: widget.onOpenVideos == null
+                              ? null
+                              : () => _openCollection(
+                                  favorites: false,
+                                  sort: VideosSort.recentlyPlayed,
+                                ),
+                        ),
+                      ),
+                    if (listenAgainTop.isNotEmpty)
+                      SliverToBoxAdapter(
+                        child: MediaShelf(
+                          key: const ValueKey('home-listen-again'),
+                          title: ref.tr('listen_again_recommendation'),
+                          items: listenAgainTop,
+                          seeAllLabel: ref.tr('see_all'),
+                          onPlay: (media) =>
+                              _playCollection(listenAgainTop, media),
+                          selectionMode: _selectionMode,
+                          selectedIds: _selectedIds,
+                          onToggle: (id) =>
+                              _toggleShelfSelection(id, listenAgainTop),
+                        ),
+                      ),
+                    if (favorites.isNotEmpty)
+                      SliverToBoxAdapter(
+                        child: MediaShelf(
+                          key: const ValueKey('home-favorites'),
+                          title: ref.tr('favorites'),
+                          items: favorites,
+                          seeAllLabel: ref.tr('see_all'),
+                          onPlay: (media) => _playCollection(favorites, media),
+                          selectionMode: _selectionMode,
+                          selectedIds: _selectedIds,
+                          onToggle: (id) =>
+                              _toggleShelfSelection(id, favorites),
+                          onSeeAll: widget.onOpenVideos == null
+                              ? null
+                              : () => _openCollection(
+                                  favorites: true,
+                                  sort: VideosSort.manual,
+                                ),
+                        ),
+                      ),
                     SliverToBoxAdapter(
                       child: MediaShelf(
-                        key: const ValueKey('home-recently-played'),
-                        title: ref.tr('recently_played'),
-                        items: recentlyPlayed,
-                        enableTrackActions: true,
+                        key: const ValueKey('home-recently-added'),
+                        title: ref.tr('home_recently_added'),
+                        items: recentlyAdded,
                         seeAllLabel: ref.tr('see_all'),
                         onPlay: (media) =>
-                            _playCollection(recentlyPlayed, media),
+                            _playCollection(recentlyAdded, media),
+                        selectionMode: _selectionMode,
+                        selectedIds: _selectedIds,
+                        onToggle: (id) =>
+                            _toggleShelfSelection(id, recentlyAdded),
                         onSeeAll: widget.onOpenVideos == null
                             ? null
                             : () => _openCollection(
                                 favorites: false,
-                                sort: VideosSort.recentlyPlayed,
+                                sort: VideosSort.newestFirst,
                               ),
                       ),
                     ),
-                  if (listenAgainTop.isNotEmpty)
-                    SliverToBoxAdapter(
-                      child: MediaShelf(
-                        key: const ValueKey('home-listen-again'),
-                        title: ref.tr('listen_again_recommendation'),
-                        items: listenAgainTop,
-                        seeAllLabel: ref.tr('see_all'),
-                        onPlay: (media) =>
-                            _playCollection(listenAgainTop, media),
-                      ),
-                    ),
-                  if (favorites.isNotEmpty)
-                    SliverToBoxAdapter(
-                      child: MediaShelf(
-                        key: const ValueKey('home-favorites'),
-                        title: ref.tr('favorites'),
-                        items: favorites,
-                        seeAllLabel: ref.tr('see_all'),
-                        onPlay: (media) => _playCollection(favorites, media),
-                        onSeeAll: widget.onOpenVideos == null
-                            ? null
-                            : () => _openCollection(
-                                favorites: true,
-                                sort: VideosSort.manual,
-                              ),
-                      ),
-                    ),
-                  SliverToBoxAdapter(
-                    child: MediaShelf(
-                      key: const ValueKey('home-recently-added'),
-                      title: ref.tr('home_recently_added'),
-                      items: recentlyAdded,
-                      seeAllLabel: ref.tr('see_all'),
-                      onPlay: (media) => _playCollection(recentlyAdded, media),
-                      onSeeAll: widget.onOpenVideos == null
-                          ? null
-                          : () => _openCollection(
-                              favorites: false,
-                              sort: VideosSort.newestFirst,
-                            ),
-                    ),
-                  ),
-                ],
+                  ],
 
-                // 1. Matching songs/videos section (shown when searching)
-                if (query.isNotEmpty) ...[
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.music_note_rounded,
-                            size: 18,
-                            color: themeAccent(context),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            ref.tracksCount(matchingSongs.length),
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (matchingSongs.isEmpty)
+                  // 1. Matching songs/videos section (shown when searching)
+                  if (query.isNotEmpty) ...[
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 12,
-                        ),
-                        child: Text(
-                          ref.tr('not_found'),
-                          style: TextStyle(
-                            color: themeTextSub(context),
-                            fontSize: 13,
-                          ),
+                        padding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.music_note_rounded,
+                              size: 18,
+                              color: themeAccent(context),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              ref.tracksCount(matchingSongs.length),
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
-                      sliver: SliverList(
-                        delegate: SliverChildBuilderDelegate((context, index) {
-                          final m = matchingSongs[index];
-                          final artistText = formatCreatorNames(m.artist);
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 6),
-                            decoration: BoxDecoration(
-                              color: themeCard(context),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: themeBorder(context)),
+                    ),
+                    if (matchingSongs.isEmpty)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 24,
+                            vertical: 12,
+                          ),
+                          child: Text(
+                            ref.tr('not_found'),
+                            style: TextStyle(
+                              color: themeTextSub(context),
+                              fontSize: 13,
                             ),
-                            child: Material(
-                              color: Colors.transparent,
-                              child: ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 2,
-                                ),
-                                leading: ThumbImage(
-                                  seed: m.id,
-                                  mediaId: m.id,
-                                  localPath: m.localPath,
-                                  imageContext: MediaImageContext.home,
-                                  size: 44,
-                                  radius: 8,
-                                ),
-                                title: Text(
-                                  displayTitle(m.title),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 14,
+                          ),
+                        ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
+                        sliver: SliverList(
+                          delegate: SliverChildBuilderDelegate((
+                            context,
+                            index,
+                          ) {
+                            final m = matchingSongs[index];
+                            final artistText = formatCreatorNames(m.artist);
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 6),
+                              decoration: BoxDecoration(
+                                color: themeCard(context),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: themeBorder(context)),
+                              ),
+                              child: Material(
+                                color: Colors.transparent,
+                                child: ListTile(
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 2,
                                   ),
-                                ),
-                                subtitle: Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        artistText,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                  leading: ThumbImage(
+                                    seed: m.id,
+                                    mediaId: m.id,
+                                    localPath: m.localPath,
+                                    imageContext: MediaImageContext.home,
+                                    size: 44,
+                                    radius: 8,
+                                  ),
+                                  title: Text(
+                                    displayTitle(m.title),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  subtitle: Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          artistText,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: themeTextSub(context),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        '• ',
                                         style: TextStyle(
-                                          fontSize: 12,
+                                          fontSize: 11,
                                           color: themeTextSub(context),
                                         ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      '• ',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: themeTextSub(context),
+                                      DurationText(
+                                        mediaId: m.id,
+                                        localPath: m.localPath,
+                                        durationMs: m.durationMs,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: themeTextSub(context),
+                                        ),
                                       ),
-                                    ),
-                                    DurationText(
-                                      mediaId: m.id,
-                                      localPath: m.localPath,
-                                      durationMs: m.durationMs,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: themeTextSub(context),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                trailing: IconButton(
-                                  tooltip: ref.tr('play'),
-                                  icon: Icon(
-                                    Icons.play_circle_fill_rounded,
-                                    size: 30,
-                                    color: themeAccent(context),
+                                    ],
                                   ),
-                                  onPressed: () {
+                                  trailing: IconButton(
+                                    tooltip: ref.tr('play'),
+                                    icon: Icon(
+                                      Icons.play_circle_fill_rounded,
+                                      size: 30,
+                                      color: themeAccent(context),
+                                    ),
+                                    onPressed: () {
+                                      showPlayerView(ref);
+                                      final order = [
+                                        for (final s in matchingSongs) s.id,
+                                      ];
+                                      ref
+                                          .read(queueProvider.notifier)
+                                          .start(order, shuffle: false);
+                                      ref
+                                          .read(queueProvider.notifier)
+                                          .jumpTo(index);
+                                      ref
+                                          .read(playbackControllerProvider)
+                                          .openCurrent();
+                                    },
+                                  ),
+                                  onTap: () {
                                     showPlayerView(ref);
                                     final order = [
                                       for (final s in matchingSongs) s.id,
@@ -436,95 +627,65 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                         .openCurrent();
                                   },
                                 ),
-                                onTap: () {
-                                  showPlayerView(ref);
-                                  final order = [
-                                    for (final s in matchingSongs) s.id,
-                                  ];
-                                  ref
-                                      .read(queueProvider.notifier)
-                                      .start(order, shuffle: false);
-                                  ref
-                                      .read(queueProvider.notifier)
-                                      .jumpTo(index);
-                                  ref
-                                      .read(playbackControllerProvider)
-                                      .openCurrent();
-                                },
                               ),
-                            ),
-                          );
-                        }, childCount: matchingSongs.length),
+                            );
+                          }, childCount: matchingSongs.length),
+                        ),
                       ),
-                    ),
-                ],
+                  ],
 
-                // Empty playlist guidance already lives in the sidebar.
-                if (playlists.isNotEmpty) ...[
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
-                      child: Text(
-                        query.isEmpty
-                            ? ref.tr('playlists')
-                            : ref.playlistsCount(playlists.length),
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
+                  // Empty playlist guidance already lives in the sidebar.
+                  if (playlists.isNotEmpty) ...[
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
+                        child: Text(
+                          query.isEmpty
+                              ? ref.tr('playlists')
+                              : ref.playlistsCount(playlists.length),
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
-                    sliver: SliverGrid(
-                      gridDelegate:
-                          const SliverGridDelegateWithMaxCrossAxisExtent(
-                            maxCrossAxisExtent: 230,
-                            childAspectRatio: 1.05,
-                            mainAxisSpacing: 14,
-                            crossAxisSpacing: 14,
-                          ),
-                      delegate: SliverChildBuilderDelegate((c, i) {
-                        final pl = playlists[i];
-                        final first = pl.mediaIds.isEmpty
-                            ? null
-                            : lib.byId(pl.mediaIds.first);
-                        return _PlaylistCard(
-                          playlistId: pl.id,
-                          name: pl.name,
-                          count: pl.mediaIds.length,
-                          thumbMediaId: first?.id,
-                          thumbPath: first?.localPath,
-                          onOpen: widget.onOpenPlaylist == null
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
+                      sliver: SliverGrid(
+                        gridDelegate:
+                            const SliverGridDelegateWithMaxCrossAxisExtent(
+                              maxCrossAxisExtent: 230,
+                              childAspectRatio: 1.05,
+                              mainAxisSpacing: 14,
+                              crossAxisSpacing: 14,
+                            ),
+                        delegate: SliverChildBuilderDelegate((c, i) {
+                          final pl = playlists[i];
+                          final first = pl.mediaIds.isEmpty
                               ? null
-                              : () => widget.onOpenPlaylist!(pl.id),
-                          onPlay: pl.mediaIds.isEmpty
-                              ? null
-                              : () {
-                                  showPlayerView(ref);
-                                  ref
-                                      .read(playbackControllerProvider)
-                                      .startPlaylist(pl.id, shuffle: false);
-                                },
-                          onShuffle: pl.mediaIds.isEmpty
-                              ? null
-                              : () {
-                                  showPlayerView(ref);
-                                  ref
-                                      .read(playbackControllerProvider)
-                                      .startPlaylist(pl.id, shuffle: true);
-                                },
-                        );
-                      }, childCount: playlists.length),
+                              : lib.byId(pl.mediaIds.first);
+                          return _PlaylistCard(
+                            playlistId: pl.id,
+                            name: pl.name,
+                            count: pl.mediaIds.length,
+                            mediaIds: pl.mediaIds,
+                            thumbMediaId: first?.id,
+                            thumbPath: first?.localPath,
+                            onOpen: widget.onOpenPlaylist == null
+                                ? null
+                                : () => widget.onOpenPlaylist!(pl.id),
+                          );
+                        }, childCount: playlists.length),
+                      ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -582,20 +743,18 @@ class _PlaylistCard extends ConsumerStatefulWidget {
   final String playlistId;
   final String name;
   final int count;
+  final List<String> mediaIds;
   final String? thumbMediaId;
   final String? thumbPath;
   final VoidCallback? onOpen;
-  final VoidCallback? onPlay;
-  final VoidCallback? onShuffle;
   const _PlaylistCard({
     required this.playlistId,
     required this.name,
     required this.count,
+    required this.mediaIds,
     this.thumbMediaId,
     this.thumbPath,
     this.onOpen,
-    this.onPlay,
-    this.onShuffle,
   });
 
   @override
@@ -822,37 +981,20 @@ class _PlaylistCardState extends ConsumerState<_PlaylistCard> {
                       opacity: _hover ? 0.35 : 0.0,
                       child: Container(color: Colors.black),
                     ),
-                    // Floating Play Button (YT Music signature hover)
-                    if (widget.onPlay != null)
+                    if (widget.mediaIds.isNotEmpty)
                       Positioned(
-                        right: 12,
-                        bottom: 12,
-                        child: AnimatedSlide(
-                          duration: const Duration(milliseconds: 200),
-                          curve: Curves.easeOutBack,
-                          offset: _hover ? Offset.zero : const Offset(0, 0.4),
-                          child: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 180),
-                            opacity: _hover ? 1.0 : 0.0,
-                            child: Material(
-                              color: Colors.white,
-                              shape: const CircleBorder(),
-                              elevation: 8,
-                              shadowColor: Colors.black54,
-                              child: InkWell(
-                                customBorder: const CircleBorder(),
-                                onTap: widget.onPlay,
-                                child: const SizedBox(
-                                  width: 42,
-                                  height: 42,
-                                  child: Icon(
-                                    Icons.play_arrow_rounded,
-                                    color: Colors.black,
-                                    size: 28,
-                                  ),
-                                ),
-                              ),
+                        right: 10,
+                        top: 10,
+                        child: AnimatedOpacity(
+                          duration: const Duration(milliseconds: 180),
+                          opacity: _hover ? 1.0 : 0.0,
+                          child: PlaylistActionsMenu(
+                            playlistId: widget.playlistId,
+                            mediaIds: widget.mediaIds,
+                            backgroundColor: Colors.black.withValues(
+                              alpha: 0.6,
                             ),
+                            iconColor: Colors.white,
                           ),
                         ),
                       ),

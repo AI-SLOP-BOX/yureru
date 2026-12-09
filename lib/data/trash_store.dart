@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'managed_paths.dart';
 import '../domain/models.dart';
 
 class TrashEntry {
@@ -18,7 +19,7 @@ class TrashEntry {
   final String type;
   final DateTime deletedAt;
   final Map<String, dynamic> data;
-  final Map<String, int> playlistPositions;
+  final Map<String, List<int>> playlistPositions;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -33,15 +34,32 @@ class TrashEntry {
     type: json['type'] as String,
     deletedAt: DateTime.parse(json['deletedAt'] as String),
     data: Map<String, dynamic>.from(json['data'] as Map),
-    playlistPositions: (json['playlistPositions'] as Map? ?? const {}).map(
-      (key, value) => MapEntry(key.toString(), (value as num).toInt()),
-    ),
+    playlistPositions: (json['playlistPositions'] as Map? ?? const {}).map((
+      key,
+      value,
+    ) {
+      final positions = value is List
+          ? value.whereType<num>().map((position) => position.toInt()).toList()
+          : value is num
+          // Read trash entries written before duplicate playlist items were
+          // supported; the old format stored a single position per playlist.
+          ? [value.toInt()]
+          : const <int>[];
+      return MapEntry(key.toString(), positions);
+    }),
   );
 }
 
 class TrashStore {
   static const _key = 'yureru.trash.v1';
   static const retention = Duration(days: 30);
+  static Future<void> _mutationQueue = Future<void>.value();
+
+  Future<T> _serializeMutation<T>(Future<T> Function() action) {
+    final operation = _mutationQueue.then((_) => action());
+    _mutationQueue = operation.then<void>((_) {}, onError: (_, _) {});
+    return operation;
+  }
 
   Future<List<TrashEntry>> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -63,16 +81,18 @@ class TrashStore {
     }
   }
 
-  Future<void> saveMedia(MediaItem media, Map<String, int> playlistPositions) =>
-      _append(
-        TrashEntry(
-          id: 'media:${media.id}',
-          type: 'media',
-          deletedAt: DateTime.now(),
-          data: media.toJson(),
-          playlistPositions: playlistPositions,
-        ),
-      );
+  Future<void> saveMedia(
+    MediaItem media,
+    Map<String, List<int>> playlistPositions,
+  ) => _append(
+    TrashEntry(
+      id: 'media:${media.id}',
+      type: 'media',
+      deletedAt: DateTime.now(),
+      data: media.toJson(),
+      playlistPositions: playlistPositions,
+    ),
+  );
 
   Future<void> savePlaylist(Playlist playlist) => _append(
     TrashEntry(
@@ -83,41 +103,118 @@ class TrashStore {
     ),
   );
 
-  Future<void> remove(String id) async {
+  Future<void> remove(String id) => _serializeMutation(() async {
     final entries = await load();
     entries.removeWhere((entry) => entry.id == id);
     await _write(entries);
+  });
+
+  /// Whether any recoverable Trash entry still depends on [path].
+  Future<bool> referencesPath(String path) async {
+    if (path.isEmpty) return false;
+    return (await load()).any((entry) => _filePaths(entry).contains(path));
   }
 
-  Future<void> purgeExpired(Set<String> activePaths) async {
+  /// Permanently removes trash records and deletes their app-managed files
+  /// only when no active library item or remaining trash record references them.
+  /// Original files outside Yureru's managed folders are never deleted.
+  Future<bool> permanentlyDelete(
+    Iterable<String> ids,
+    Set<String> activePaths,
+  ) => _serializeMutation(() async {
     final entries = await load();
-    final cutoff = DateTime.now().subtract(retention);
-    final expired = entries.where((entry) => entry.deletedAt.isBefore(cutoff));
-    // A path can be shared by multiple deleted records (for example, one
-    // artwork file referenced by two tracks). Keep it until every restorable
-    // trash entry that points to it has expired.
-    final pathsKeptByTrash = <String>{};
-    for (final entry in entries.where(
-      (entry) => !entry.deletedAt.isBefore(cutoff),
-    )) {
-      pathsKeptByTrash.addAll(_filePaths(entry));
-    }
-    for (final entry in expired) {
-      for (final path in _filePaths(entry)) {
-        if (activePaths.contains(path) ||
-            pathsKeptByTrash.contains(path) ||
-            !_isManagedPath(path)) {
+    final idsToDelete = ids.toSet();
+    final removed = entries.where((entry) => idsToDelete.contains(entry.id));
+    if (removed.isEmpty) return true;
+    // A record that is not being deleted may still reference the same file.
+    final pathsKeptByTrash = <String>{
+      for (final entry in entries.where(
+        (entry) => !idsToDelete.contains(entry.id),
+      ))
+        ..._filePaths(entry),
+    };
+    // One locked file must not prevent the rest of the trash from emptying.
+    // Keep only records whose own managed files could not be removed.
+    final failedIds = <String>{};
+    for (final entry in removed) {
+      final entryPaths = _filePaths(entry);
+      // Preserve the whole entry while its decoded/queued media is in use.
+      // Otherwise its managed files would become orphaned after playback ends.
+      if (entryPaths.any(activePaths.contains)) {
+        failedIds.add(entry.id);
+        continue;
+      }
+      for (final path in entryPaths) {
+        if (pathsKeptByTrash.contains(path) ||
+            !await isYureruManagedPath(path, _managedFolders)) {
           continue;
         }
         try {
           final file = File(path);
           if (await file.exists()) await file.delete();
-        } catch (_) {}
+        } catch (_) {
+          failedIds.add(entry.id);
+        }
       }
     }
-    entries.removeWhere((entry) => entry.deletedAt.isBefore(cutoff));
+    await _write(
+      entries
+          .where(
+            (entry) =>
+                !idsToDelete.contains(entry.id) || failedIds.contains(entry.id),
+          )
+          .toList(),
+    );
+    return failedIds.isEmpty;
+  });
+
+  Future<void> purgeExpired(
+    Set<String> activePaths,
+  ) => _serializeMutation(() async {
+    final entries = await load();
+    final cutoff = DateTime.now().subtract(retention);
+    final expired = entries.where((entry) => entry.deletedAt.isBefore(cutoff));
+    // Do not drop an expired record while its media is still in use. Otherwise
+    // playback can keep the file alive after its last recovery record is gone.
+    final retainedIds = <String>{
+      for (final entry in expired)
+        if (_filePaths(entry).any(activePaths.contains)) entry.id,
+    };
+    // A path can be shared by multiple trash records. Preserve files referenced
+    // by unexpired records or by expired records retained for active playback.
+    final pathsKeptByTrash = <String>{
+      for (final entry in entries.where(
+        (entry) =>
+            !entry.deletedAt.isBefore(cutoff) || retainedIds.contains(entry.id),
+      ))
+        ..._filePaths(entry),
+    };
+    for (final entry in expired.where(
+      (entry) => !retainedIds.contains(entry.id),
+    )) {
+      for (final path in _filePaths(entry)) {
+        if (pathsKeptByTrash.contains(path) ||
+            !await isYureruManagedPath(path, _managedFolders)) {
+          continue;
+        }
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {
+          // Keep the recovery record if cleanup fails; a later startup can
+          // retry after a locked file is released.
+          retainedIds.add(entry.id);
+          pathsKeptByTrash.addAll(_filePaths(entry));
+          break;
+        }
+      }
+    }
+    entries.removeWhere(
+      (entry) =>
+          entry.deletedAt.isBefore(cutoff) && !retainedIds.contains(entry.id),
+    );
     await _write(entries);
-  }
+  });
 
   Set<String> _filePaths(TrashEntry entry) {
     final values = entry.type == 'media'
@@ -137,12 +234,12 @@ class TrashStore {
     return values.whereType<String>().where((path) => path.isNotEmpty).toSet();
   }
 
-  Future<void> _append(TrashEntry entry) async {
+  Future<void> _append(TrashEntry entry) => _serializeMutation(() async {
     final entries = await load()
       ..removeWhere((old) => old.id == entry.id);
     entries.insert(0, entry);
     await _write(entries);
-  }
+  });
 
   Future<void> _write(List<TrashEntry> entries) async {
     final prefs = await SharedPreferences.getInstance();
@@ -152,7 +249,13 @@ class TrashStore {
     );
   }
 
-  bool _isManagedPath(String path) => RegExp(
-    r'[\\/]yureru_(media|artwork|thumbnails|lyrics|audio_sources|playlist_artwork)[\\/]',
-  ).hasMatch(path);
+  static const _managedFolders = {
+    'yureru_media',
+    'yureru_artwork',
+    'yureru_thumbnails',
+    'yureru_thumbs',
+    'yureru_lyrics',
+    'yureru_audio_sources',
+    'yureru_playlist_artwork',
+  };
 }

@@ -84,11 +84,16 @@ void main() {
       item('a', artist: 'Main & Guest & main'),
       item('b', artist: ' Main '),
       item('c'),
+      item('d', artist: 'First / Guest'),
     ], CollectionKind.artists);
-    expect(groups.length, 3);
+    expect(groups.length, 4);
     final main = groups.firstWhere((g) => g.id == 'main');
     expect(main.items.map((m) => m.id), ['a', 'b']);
-    expect(groups.firstWhere((g) => g.id == 'guest').items.single.id, 'a');
+    expect(groups.firstWhere((g) => g.id == 'first').items.single.id, 'd');
+    expect(groups.firstWhere((g) => g.id == 'guest').items.map((m) => m.id), [
+      'a',
+      'd',
+    ]);
     expect(groups.last.name, isNull);
   });
   test('disc values round-trip, preserve on edits and can be cleared', () {

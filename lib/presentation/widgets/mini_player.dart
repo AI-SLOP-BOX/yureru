@@ -23,9 +23,9 @@ class MiniPlayer extends ConsumerWidget {
     if (media == null) return const SizedBox.shrink();
     final engine = ref.watch(engineProvider);
     final ctl = ref.read(playbackControllerProvider);
-    final showLiveVideo =
-        engine.snapshot.initialized &&
-        ref.watch(playerViewModeProvider) == PlayerViewMode.media;
+    final artworkMode =
+        ref.watch(playerViewModeProvider) == PlayerViewMode.image;
+    final showLiveVideo = engine.snapshot.initialized && !artworkMode;
 
     return FrostedPanel(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -56,6 +56,7 @@ class MiniPlayer extends ConsumerWidget {
                               mediaId: media.id,
                               localPath: media.localPath,
                               imageContext: MediaImageContext.home,
+                              forceArtwork: artworkMode,
                               size: 48,
                               radius: 0,
                             ),

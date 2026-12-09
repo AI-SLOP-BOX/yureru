@@ -8,6 +8,7 @@ import 'domain/models.dart';
 import 'library/library_notifier.dart';
 import 'ambient/ambient_settings.dart';
 import 'ambient/ambient_frame_notifier.dart';
+import 'platform/desktop_pip_platform.dart';
 import 'data/store.dart';
 import 'data/importer.dart';
 import 'playback/playback_engine.dart';
@@ -51,6 +52,7 @@ class QueueState {
   final List<String> queue;
   final int index;
   final String? sourcePlaylistId;
+  final bool sourceTemporarySpace;
   final bool shuffle;
   final double speed;
 
@@ -63,6 +65,7 @@ class QueueState {
     this.queue = const [],
     this.index = 0,
     this.sourcePlaylistId,
+    this.sourceTemporarySpace = false,
     this.shuffle = false,
     this.speed = 1.0,
     this.original = const [],
@@ -77,6 +80,7 @@ class QueueState {
     int? index,
     String? sourcePlaylistId,
     bool clearSourcePlaylistId = false,
+    bool? sourceTemporarySpace,
     bool? shuffle,
     double? speed,
     List<String>? original,
@@ -87,6 +91,7 @@ class QueueState {
     sourcePlaylistId: clearSourcePlaylistId
         ? null
         : (sourcePlaylistId ?? this.sourcePlaylistId),
+    sourceTemporarySpace: sourceTemporarySpace ?? this.sourceTemporarySpace,
     shuffle: shuffle ?? this.shuffle,
     speed: speed ?? this.speed,
     original: original ?? this.original,
@@ -97,6 +102,7 @@ class QueueState {
     'queue': queue,
     'index': index,
     'sourcePlaylistId': sourcePlaylistId,
+    'sourceTemporarySpace': sourceTemporarySpace,
     'shuffle': shuffle,
     'speed': speed,
     'original': original,
@@ -111,6 +117,7 @@ class QueueState {
       queue: ids(j['queue']),
       index: (j['index'] as num?)?.toInt() ?? 0,
       sourcePlaylistId: j['sourcePlaylistId'] as String?,
+      sourceTemporarySpace: j['sourceTemporarySpace'] as bool? ?? false,
       shuffle: j['shuffle'] as bool? ?? false,
       speed: (j['speed'] as num?)?.toDouble() ?? 1.0,
       original: ids(j['original']),
@@ -126,6 +133,7 @@ class QueueNotifier extends StateNotifier<QueueState> {
     List<String> mediaIds, {
     String? playlistId,
     required bool shuffle,
+    bool temporarySpace = false,
   }) {
     if (mediaIds.isEmpty) return;
     final q = QueueBuilder.build(mediaIds, shuffle: shuffle);
@@ -133,6 +141,7 @@ class QueueNotifier extends StateNotifier<QueueState> {
       queue: q,
       index: 0,
       sourcePlaylistId: playlistId,
+      sourceTemporarySpace: temporarySpace,
       shuffle: shuffle,
       speed: state.speed,
       original: List.of(mediaIds),
@@ -163,18 +172,20 @@ class QueueNotifier extends StateNotifier<QueueState> {
     if (state.queue.isEmpty) return;
     if (from < 0 || from >= state.queue.length) return;
     if (to < 0 || to >= state.queue.length || from == to) return;
-    final cur = state.currentId;
+    var newIndex = state.index;
     final q = List<String>.of(state.queue);
     q.insert(to, q.removeAt(from));
-    final newIdx = cur == null ? 0 : q.indexOf(cur);
+    if (from == state.index) {
+      newIndex = to;
+    } else if (from < state.index && to >= state.index) {
+      newIndex--;
+    } else if (from > state.index && to <= state.index) {
+      newIndex++;
+    }
     // Keep source order in sync while unshuffled so toggling shuffle
     // off later restores the manual order instead of discarding it.
     final newOriginal = state.shuffle ? state.original : List<String>.of(q);
-    state = state.copyWith(
-      queue: q,
-      index: newIdx < 0 ? 0 : newIdx,
-      original: newOriginal,
-    );
+    state = state.copyWith(queue: q, index: newIndex, original: newOriginal);
   }
 
   /// Remove an item at specific index in the queue.
@@ -182,7 +193,17 @@ class QueueNotifier extends StateNotifier<QueueState> {
     if (i < 0 || i >= state.queue.length) return;
     final q = List<String>.of(state.queue);
     final removed = q.removeAt(i);
-    final orig = List<String>.of(state.original)..remove(removed);
+    final occurrence = state.queue.take(i).where((id) => id == removed).length;
+    final orig = List<String>.of(state.original);
+    var matchingOccurrence = 0;
+    for (var index = 0; index < orig.length; index++) {
+      if (orig[index] != removed) continue;
+      if (matchingOccurrence == occurrence) {
+        orig.removeAt(index);
+        break;
+      }
+      matchingOccurrence++;
+    }
     int idx = state.index;
     if (i < idx) {
       idx--;
@@ -194,6 +215,7 @@ class QueueNotifier extends StateNotifier<QueueState> {
       queue: q,
       index: q.isEmpty ? 0 : idx,
       original: orig,
+      sourceTemporarySpace: cleared ? false : state.sourceTemporarySpace,
       clearSourcePlaylistId: cleared,
     );
   }
@@ -220,6 +242,7 @@ class QueueNotifier extends StateNotifier<QueueState> {
       queue: q,
       index: q.isEmpty ? 0 : idx,
       original: orig,
+      sourceTemporarySpace: cleared ? false : state.sourceTemporarySpace,
       clearSourcePlaylistId: cleared,
     );
   }
@@ -233,40 +256,68 @@ class QueueNotifier extends StateNotifier<QueueState> {
 
   /// Insert [id] right after the playing item ("次に再生").
   /// Already queued: moved there instead of duplicating.
-  void playNext(String id) {
+  void playNext(String id, {bool fromTemporarySpace = false}) {
     if (state.queue.isEmpty) {
       state = state.copyWith(
         queue: [id],
         index: 0,
         original: [id],
+        sourceTemporarySpace: fromTemporarySpace,
         clearSourcePlaylistId: true,
       );
       return;
     }
-    final q = state.queue.where((e) => e != id).toList();
-    var at = q.indexOf(state.currentId ?? '');
-    final insertAt = at < 0 ? q.length : at + 1;
-    q.insert(insertAt.clamp(0, q.length), id);
-    final orig = state.original.where((e) => e != id).toList();
-    if (!state.shuffle) {
+    final q = List<String>.of(state.queue);
+    final currentId = state.currentId;
+    var currentIndex = state.index.clamp(0, q.length - 1);
+
+    // A playlist can intentionally contain the same media more than once.
+    // Move one queued occurrence only; filtering by id here used to erase all
+    // copies and could even remove the currently playing queue row.
+    var queuedOccurrence = -1;
+    for (var i = 0; i < q.length; i++) {
+      if (q[i] == id && i != currentIndex) {
+        queuedOccurrence = i;
+        break;
+      }
+    }
+    if (queuedOccurrence >= 0) {
+      q.removeAt(queuedOccurrence);
+      if (queuedOccurrence < currentIndex) currentIndex--;
+    } else if (id == currentId) {
+      // The only matching occurrence is already playing; there is nothing to
+      // move ahead of itself.
+      return;
+    }
+
+    q.insert((currentIndex + 1).clamp(0, q.length), id);
+    final orig = List<String>.of(state.original);
+    if (state.shuffle) {
+      if (queuedOccurrence < 0) orig.add(id);
+    } else {
       orig
         ..clear()
         ..addAll(q);
     }
-    final newIdx = q.indexOf(state.currentId ?? '');
     state = state.copyWith(
       queue: q,
-      index: newIdx < 0 ? 0 : newIdx,
+      index: currentIndex,
       original: orig,
+      sourceTemporarySpace: fromTemporarySpace || state.sourceTemporarySpace,
     );
   }
 
   /// Append [id] to the end ("キューの最後に追加"). No duplicates.
   void append(String id) {
     if (state.queue.contains(id)) return;
+    final wasEmpty = state.queue.isEmpty;
     final q = [...state.queue, id];
     final orig = state.shuffle ? state.original : [...state.original, id];
-    state = state.copyWith(queue: q, original: orig);
+    state = state.copyWith(
+      queue: q,
+      original: orig,
+      sourceTemporarySpace: wasEmpty ? false : state.sourceTemporarySpace,
+    );
   }
 
   void cycleRepeat() {
@@ -316,6 +367,7 @@ class QueueNotifier extends StateNotifier<QueueState> {
       queue: q,
       index: s.index.clamp(0, q.length - 1),
       sourcePlaylistId: s.sourcePlaylistId,
+      sourceTemporarySpace: s.sourceTemporarySpace,
       shuffle: s.shuffle,
       speed: s.speed,
       original: orig.isEmpty ? List.of(q) : orig,
@@ -327,6 +379,9 @@ class QueueNotifier extends StateNotifier<QueueState> {
 final queueProvider = StateNotifierProvider<QueueNotifier, QueueState>(
   (_) => QueueNotifier(),
 );
+
+/// Session-only collection of media being gathered before starting a queue.
+final temporarySpaceProvider = StateProvider<List<String>>((_) => const []);
 
 /// Global search text typed in the top bar (filters playlists/videos lists).
 final searchQueryProvider = StateProvider<String>((_) => '');
@@ -392,6 +447,17 @@ final playlistsSortProvider = StateProvider<PlaylistsSort>(
   (_) => PlaylistsSort.manual,
 );
 
+enum LyricsSettingsSort {
+  libraryOrder,
+  name,
+  lyricsMissingFirst,
+  lyricsSetFirst,
+}
+
+final lyricsSettingsSortProvider = StateProvider<LyricsSettingsSort>(
+  (_) => LyricsSettingsSort.libraryOrder,
+);
+
 /// Track order shown inside an individual playlist.
 enum PlaylistContentSort {
   playlistOrder,
@@ -439,10 +505,24 @@ final immersiveModeProvider = StateProvider<bool>((_) => false);
 final pictureInPictureProvider = StateProvider<bool>((_) => false);
 final nativeSystemPictureInPictureProvider = StateProvider<bool>((_) => false);
 
+/// Extension commands are routed through the shared PiP button so desktop
+/// requests use the same detached player and playback handoff as user taps.
+final pictureInPictureStartRequestProvider = StateProvider<int>((_) => 0);
+final pictureInPictureRestoreRequestProvider = StateProvider<int>((_) => 0);
+
 /// Queue panel visibility. Hidden by default; auto-shown on the player
 /// screen, auto-hidden when browsing. Manual toggle respected in between.
 final queueVisibleProvider = StateProvider<bool>((_) => false);
 final lyricsPanelProvider = StateProvider<bool>((_) => false);
+
+enum QueueLyricsPreference { automatic, queue, lyrics }
+
+/// Whether queue/lyrics selection follows each item's lyric availability or
+/// reflects an explicit tab choice by the user.
+final queueLyricsPreferenceProvider = StateProvider<QueueLyricsPreference>(
+  (_) => QueueLyricsPreference.automatic,
+);
+
 final lyricsEditorRequestProvider = StateProvider<String?>((_) => null);
 
 /// Sidebar collapsed to an icon rail.
@@ -622,7 +702,7 @@ final appearanceColorsProvider =
 
 enum MediaImageContext { home, playlist, album }
 
-enum MediaImagePriority { artworkFirst, thumbnailFirst }
+enum MediaImagePriority { artworkFirst, thumbnailFirst, followPlayer }
 
 const defaultMediaImagePriorities = <MediaImageContext, MediaImagePriority>{
   MediaImageContext.home: MediaImagePriority.thumbnailFirst,
@@ -698,9 +778,13 @@ final pictureInPictureSourceRectProvider = StateProvider<Rect?>((_) => null);
 
 final ambientFrameProvider =
     StateNotifierProvider<AmbientFrameNotifier, ui.Image?>((ref) {
+      bool ambientCaptureEnabled() =>
+          ref.read(ambientLightProvider) &&
+          !(supportsDetachedDesktopPip && ref.read(pictureInPictureProvider));
+
       final notifier = AmbientFrameNotifier(
         ref.read(engineProvider),
-        enabled: ref.read(ambientLightProvider),
+        enabled: ambientCaptureEnabled(),
         cinema: ref.read(cinemaModeProvider),
         framesPerSecond: ref.read(ambientFrameRateProvider),
         aperture: ref.read(ambientVideoApertureProvider),
@@ -710,7 +794,11 @@ final ambientFrameProvider =
       );
       ref.listen<bool>(
         ambientLightProvider,
-        (_, enabled) => notifier.setEnabled(enabled),
+        (_, _) => notifier.setEnabled(ambientCaptureEnabled()),
+      );
+      ref.listen<bool>(
+        pictureInPictureProvider,
+        (_, _) => notifier.setEnabled(ambientCaptureEnabled()),
       );
       ref.listen<bool>(
         cinemaModeProvider,

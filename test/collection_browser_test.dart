@@ -12,6 +12,14 @@ import 'package:yureru/presentation/screens/media_metadata_editor.dart';
 import 'package:yureru/presentation/widgets/metadata_fields.dart';
 import 'package:yureru/presentation/theme.dart';
 
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  void setMediaForUiTest(List<MediaItem> media) {
+    state = LibraryState(media: media, loaded: true);
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   final items = [
@@ -56,6 +64,9 @@ void main() {
         overrides: [
           engineProvider.overrideWithValue(FakePlaybackEngine()),
           repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+          libraryProvider.overrideWith(
+            (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+          ),
           activeLanguageCodeProvider.overrideWithValue('ja'),
         ],
         child: MaterialApp(
@@ -86,7 +97,8 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(Scaffold)),
     );
-    await container.read(libraryProvider.notifier).addMedia(items);
+    (container.read(libraryProvider.notifier) as _TestLibraryNotifier)
+        .setMediaForUiTest(items);
     await tester.pumpAndSettle();
     return container;
   }
@@ -283,10 +295,10 @@ void main() {
     'selection controls stay visible after scrolling and explain hidden selections',
     (tester) async {
       final container = await pump(tester, const Size(360, 600));
-      await container
-          .read(libraryProvider.notifier)
-          .addMedia(
-            List.generate(
+      (container.read(libraryProvider.notifier) as _TestLibraryNotifier)
+          .setMediaForUiTest([
+            ...container.read(libraryProvider).media,
+            ...List.generate(
               40,
               (i) => MediaItem(
                 id: 'extra-$i',
@@ -297,7 +309,7 @@ void main() {
                 localPath: '/extra-$i',
               ),
             ),
-          );
+          ]);
       await tester.tap(find.text('アルバム'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Album'));

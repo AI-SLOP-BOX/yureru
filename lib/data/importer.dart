@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import '../domain/models.dart';
+import 'media_fingerprint.dart';
 import 'media_tags.dart';
 
 export '../platform/window_utils.dart' show toggleFullscreen;
@@ -108,6 +109,19 @@ Future<List<String>> _collectPaths(
 /// File access layer. Mobile: copy into app-managed dir (imported).
 /// PC future: reference folder without copying (origin='referenced').
 class VideoImporter {
+  /// Imports one file received from another Yureru device into managed
+  /// library storage. The temporary transfer path is deliberately not kept as
+  /// [MediaItem.sourcePath], since it is deleted after registration.
+  Future<MediaItem?> importDownloadedFile(String path) async {
+    final imported = await _importPaths(
+      [path],
+      copyIntoApp: true,
+      skipSourcePaths: const {},
+    );
+    if (imported.isEmpty) return null;
+    return imported.first.copyWith(sourcePath: null);
+  }
+
   /// Selects playable files without copying or registering them in the library.
   Future<List<MediaItem>> pickForPlayback() async {
     final paths = await _pickVideoPaths();
@@ -131,13 +145,20 @@ class VideoImporter {
   Future<List<MediaItem>> pickAndImport({
     bool copyIntoApp = true,
     Set<String> skipSourcePaths = const {},
+    Future<void> Function(List<String> paths)? onPathsSelected,
     Future<String?> Function()? requestArtistOverride,
     void Function(int done, int total)? onProgress,
   }) async {
     final paths = await _pickVideoPaths();
     if (paths.isEmpty) return [];
-    final artistOverride = await requestArtistOverride?.call();
-    if (requestArtistOverride != null && artistOverride == null) return [];
+    await onPathsSelected?.call(paths);
+    final hasNewPath = paths.any((path) => !skipSourcePaths.contains(path));
+    final artistOverride = hasNewPath
+        ? await requestArtistOverride?.call()
+        : null;
+    if (hasNewPath && requestArtistOverride != null && artistOverride == null) {
+      return [];
+    }
     return _importPaths(
       paths,
       copyIntoApp: copyIntoApp,
@@ -229,11 +250,19 @@ class VideoImporter {
         if (!skipSourcePaths.contains(p)) p,
     ];
     final out = <MediaItem>[];
+    final seenContentHashes = <String>{};
     for (var i = 0; i < fresh.length; i++) {
       final src = fresh[i];
+      final contentHash = await mediaContentHash(src, refresh: true);
+      final contentSize = await mediaFileSize(src);
+      if (contentHash != null && !seenContentHashes.add(contentHash)) {
+        onProgress?.call(i + 1, fresh.length);
+        continue;
+      }
       final name = _baseName(src);
       final (filenameTitle, filenameArtist) = _splitTitleArtist(name);
       final tags = await readEmbeddedMediaTags(src);
+      final hasArtistOverride = artistOverride?.trim().isNotEmpty == true;
       String dest = src;
       if (copyIntoApp) {
         try {
@@ -249,10 +278,15 @@ class VideoImporter {
         }
       }
       final item = MediaItem(
+        // When the user explicitly supplies a creator during import, don't
+        // let automatic filename/tag parsing consume part of the filename as
+        // an inferred creator. A title such as "私の-音楽" must stay whole.
         title: tags.title?.trim().isNotEmpty == true
             ? tags.title!.trim()
+            : hasArtistOverride
+            ? _titleOf(name)
             : filenameTitle,
-        artist: artistOverride?.trim().isNotEmpty == true
+        artist: hasArtistOverride
             ? artistOverride!.trim()
             : (tags.artist?.trim().isNotEmpty == true
                   ? tags.artist!.trim()
@@ -265,6 +299,8 @@ class VideoImporter {
         durationMs: tags.durationMs,
         origin: copyIntoApp ? 'imported' : 'referenced',
         sourcePath: src,
+        contentHash: contentHash,
+        contentSize: contentSize,
       );
       final embeddedCover = await extractEmbeddedCover(
         path: src,
@@ -276,7 +312,7 @@ class VideoImporter {
             ? item
             : item.copyWith(artworkPath: embeddedCover),
       );
-      onProgress?.call(out.length, fresh.length);
+      onProgress?.call(i + 1, fresh.length);
     }
     return out;
   }
@@ -312,6 +348,34 @@ class VideoImporter {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Select one media file and persist its macOS security-scoped bookmark.
+  Future<String?> pickSingleMediaFile() async {
+    if (Platform.isMacOS) {
+      return mediaPickerChannel.invokeMethod<String>('pickMediaFile');
+    }
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowMultiple: false,
+      withData: false,
+      allowedExtensions: [...videoExtensions, ...audioExtensions],
+    );
+    return result?.files.firstOrNull?.path;
+  }
+
+  /// Selects an external audio file and, on macOS, persists its security scope.
+  Future<String?> pickSingleAudioFile() async {
+    if (Platform.isMacOS) {
+      return mediaPickerChannel.invokeMethod<String>('pickAudioFile');
+    }
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowMultiple: false,
+      withData: false,
+      allowedExtensions: audioExtensions.toList(growable: false),
+    );
+    return result?.files.firstOrNull?.path;
   }
 
   static String _titleOf(String fileName) {

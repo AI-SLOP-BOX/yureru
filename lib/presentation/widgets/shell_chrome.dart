@@ -512,11 +512,13 @@ class ShellHorizontalSplitter extends StatefulWidget {
   final ValueChanged<double> onDelta;
   final String tooltip;
   final bool ambient;
+  final bool drawDivider;
   const ShellHorizontalSplitter({
     super.key,
     required this.onDelta,
     required this.tooltip,
     this.ambient = false,
+    this.drawDivider = true,
   });
 
   @override
@@ -541,14 +543,20 @@ class ShellHorizontalSplitterState extends State<ShellHorizontalSplitter> {
           child: Container(
             width: 8,
             color: Colors.transparent,
-            alignment: Alignment.center,
+            // Put the visible rule exactly on the panel boundary. Centering it
+            // inside the 8px drag target created a second, nearby edge.
+            alignment: Alignment.centerLeft,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 150),
-              width: _hover ? 2 : (widget.ambient ? 0 : 1),
+              width: widget.drawDivider && _hover ? 3 : 0,
               decoration: BoxDecoration(
-                color: _hover
+                color: _hover && widget.drawDivider
                     ? themeAccentHighlight(context)
-                    : Colors.white.withValues(alpha: 0.05),
+                    : Colors.black.withValues(
+                        alpha: Theme.of(context).brightness == Brightness.dark
+                            ? 0.42
+                            : 0.20,
+                      ),
                 borderRadius: BorderRadius.circular(1),
                 boxShadow: _hover
                     ? [

@@ -20,6 +20,20 @@ class PlaybackSnapshot {
   });
 }
 
+class PlaybackSubtitleTrack {
+  final String id;
+  final String label;
+  final bool external;
+  final bool selected;
+
+  const PlaybackSubtitleTrack({
+    required this.id,
+    required this.label,
+    this.external = false,
+    this.selected = false,
+  });
+}
+
 /// Immutable source: local file path or http(s) URL (future LAN streaming
 /// `http://192.168.x.x:xxxx/media/{mediaId}`). Engine decides how to open it.
 /// Optional [start]/[end] bound playback (mpv-native, no seek race).
@@ -50,6 +64,14 @@ class PlaybackSource {
 /// Engine abstraction. UI talks only to this + PlaybackController.
 /// Queue ownership stays in yureru (QueueNotifier); engines play ONE item.
 abstract class PlaybackEngine {
+  bool get supportsSubtitleTracks => false;
+  Stream<List<PlaybackSubtitleTrack>> get subtitleTracksStream =>
+      const Stream.empty();
+  List<PlaybackSubtitleTrack> get subtitleTracks => const [];
+  Future<void> enableSubtitleTracks() async {}
+  Future<void> selectSubtitleTrack(String? id) async {}
+  Future<void> openSubtitleTrack(String path) async {}
+
   /// Back-compat: open by id + path-or-url.
   Future<void> open(String mediaId, String pathOrUrl) =>
       load(PlaybackSource(mediaId: mediaId, uri: pathOrUrl), autoplay: true);
@@ -70,8 +92,30 @@ abstract class PlaybackEngine {
     if (enabled) throw UnsupportedError('Volume normalization is unavailable');
   }
 
+  /// Whether this backend can apply a multi-band audio equalizer.
+  bool get supportsEqualizer => false;
+  Future<void> setEqualizerGains(List<double> gains) async {}
+
   /// Enable or disable video track (for audio-only / battery saving mode)
   Future<void> setVideoTrackEnabled(bool enabled) async {}
+
+  /// Detached desktop PiP has its own playback clock. Engines that support it
+  /// can publish that clock to the app UI while keeping their local player
+  /// ready to resume.
+  void beginDetachedPictureInPicture() {}
+  void updateDetachedPictureInPicture({
+    required Duration position,
+    required Duration duration,
+    required bool isPlaying,
+    bool completed = false,
+  }) {}
+  void setDetachedPictureInPictureSeekHandler(
+    Future<void> Function(Duration position)? handler,
+  ) {}
+  void setDetachedPictureInPicturePlaybackHandler(
+    Future<void> Function(bool playing)? handler,
+  ) {}
+  Future<void> endDetachedPictureInPicture() async {}
 
   /// Reads embedded lyric metadata when the backend exposes file tags.
   Future<String?> readEmbeddedLyrics() async => null;
@@ -120,8 +164,14 @@ abstract class PlaybackEngine {
   Stream<void> get completedStream;
 
   PlaybackSnapshot get snapshot;
+
+  /// Reads the backend's current clock directly when the cached stream snapshot
+  /// may be stale (for example, when handing playback back from detached PiP).
+  Future<PlaybackSnapshot> readCurrentSnapshot() async => snapshot;
   Stream<PlaybackSnapshot> get snapshots;
   double? get videoAspectRatio;
+  Size? get videoSize;
+  Future<Size?> readVideoSize() async => videoSize;
 
   /// Video output widget. Implemented by engines with video support.
   /// Returned as plain Widget so presentation never imports media_kit.

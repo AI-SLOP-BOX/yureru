@@ -4,9 +4,9 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:ffmpeg_kit_flutter_new_full/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new_full/ffprobe_kit.dart';
-import 'package:ffmpeg_kit_flutter_new_full/return_code.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player_pip/index.dart' as vp;
 
@@ -33,6 +33,9 @@ class IosPlaybackEngine implements PlaybackEngine {
   final _positions = StreamController<Duration>.broadcast();
   final _durations = StreamController<Duration>.broadcast();
   final _playing = StreamController<bool>.broadcast();
+  final _subtitleTracksController =
+      StreamController<List<PlaybackSubtitleTrack>>.broadcast();
+  List<PlaybackSubtitleTrack> _subtitleTracks = const [];
   void Function()? _onEnded;
   bool _didComplete = false;
   bool _switchingToFallback = false;
@@ -134,7 +137,13 @@ class IosPlaybackEngine implements PlaybackEngine {
       fallback.durationStream.listen(_durations.add),
       fallback.playingStream.listen(_playing.add),
       fallback.completedStream.listen((_) => _completed.add(null)),
+      fallback.subtitleTracksStream.listen((tracks) {
+        _subtitleTracks = tracks;
+        _subtitleTracksController.add(tracks);
+      }),
     ]);
+    _subtitleTracks = fallback.subtitleTracks;
+    _subtitleTracksController.add(_subtitleTracks);
     await fallback.setVolume(_volume);
     await fallback.setSpeed(_speed);
     await fallback.setVolumeNormalizationEnabled(_normalizationEnabled);
@@ -247,6 +256,46 @@ class IosPlaybackEngine implements PlaybackEngine {
     final fallback = _fallback;
     _fallback = null;
     await fallback?.dispose();
+    _subtitleTracks = const [];
+    if (!_subtitleTracksController.isClosed) {
+      _subtitleTracksController.add(_subtitleTracks);
+    }
+  }
+
+  @override
+  bool get supportsSubtitleTracks => true;
+
+  @override
+  Stream<List<PlaybackSubtitleTrack>> get subtitleTracksStream =>
+      _subtitleTracksController.stream;
+
+  @override
+  List<PlaybackSubtitleTrack> get subtitleTracks => _subtitleTracks;
+
+  Future<PlaybackEngine?> _ensureSubtitleEngine() async {
+    var fallback = _fallback;
+    if (fallback != null) return fallback;
+    final controller = _controller;
+    if (controller == null) return null;
+    await _switchToMediaKit(controller);
+    return _fallback;
+  }
+
+  @override
+  Future<void> enableSubtitleTracks() async {
+    await _ensureSubtitleEngine();
+  }
+
+  @override
+  Future<void> selectSubtitleTrack(String? id) async {
+    final fallback = await _ensureSubtitleEngine();
+    await fallback?.selectSubtitleTrack(id);
+  }
+
+  @override
+  Future<void> openSubtitleTrack(String path) async {
+    final fallback = await _ensureSubtitleEngine();
+    await fallback?.openSubtitleTrack(path);
   }
 
   @override
@@ -321,6 +370,13 @@ class IosPlaybackEngine implements PlaybackEngine {
   bool get supportsVolumeNormalization => true;
 
   @override
+  bool get supportsEqualizer => _fallback?.supportsEqualizer ?? false;
+
+  @override
+  Future<void> setEqualizerGains(List<double> gains) =>
+      _fallback?.setEqualizerGains(gains) ?? Future.value();
+
+  @override
   Future<void> setVolumeNormalizationEnabled(bool enabled) async {
     if (_normalizationEnabled == enabled) return;
     final fallback = _fallback;
@@ -356,6 +412,30 @@ class IosPlaybackEngine implements PlaybackEngine {
       await fallback.setVideoTrackEnabled(enabled);
     }
   }
+
+  @override
+  void beginDetachedPictureInPicture() {}
+
+  @override
+  void updateDetachedPictureInPicture({
+    required Duration position,
+    required Duration duration,
+    required bool isPlaying,
+    bool completed = false,
+  }) {}
+
+  @override
+  void setDetachedPictureInPictureSeekHandler(
+    Future<void> Function(Duration position)? handler,
+  ) {}
+
+  @override
+  void setDetachedPictureInPicturePlaybackHandler(
+    Future<void> Function(bool playing)? handler,
+  ) {}
+
+  @override
+  Future<void> endDetachedPictureInPicture() async {}
 
   @override
   Future<void> setVideoOutputSize({int? width, int? height}) async {
@@ -657,6 +737,9 @@ class IosPlaybackEngine implements PlaybackEngine {
   Stream<void> get completedStream => _completed.stream;
   @override
   PlaybackSnapshot get snapshot => _fallback?.snapshot ?? _snapshot;
+
+  @override
+  Future<PlaybackSnapshot> readCurrentSnapshot() async => snapshot;
   @override
   Stream<PlaybackSnapshot> get snapshots => _snapshots.stream;
   @override
@@ -665,6 +748,20 @@ class IosPlaybackEngine implements PlaybackEngine {
       (_controller?.value.isInitialized == true
           ? _controller!.value.aspectRatio
           : null);
+
+  @override
+  Size? get videoSize =>
+      _fallback?.videoSize ??
+      (_controller?.value.isInitialized == true
+          ? _controller!.value.size
+          : null);
+
+  @override
+  Future<Size?> readVideoSize() async {
+    final fallback = _fallback;
+    if (fallback != null) return fallback.readVideoSize();
+    return videoSize;
+  }
 
   @override
   Widget buildVideoView({Key? key, BoxFit fit = BoxFit.contain}) {

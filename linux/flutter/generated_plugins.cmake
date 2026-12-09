@@ -3,11 +3,13 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
-  ffmpeg_kit_flutter_new_full
+  desktop_multi_window
+  ffmpeg_kit_flutter_new_video
+  flutter_media_session
   media_kit_libs_linux
-  media_kit_video
   quickjs_engine
   screen_retriever_linux
+  media_kit_video
   window_manager
 )
 

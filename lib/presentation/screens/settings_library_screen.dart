@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app_state.dart';
 import '../../domain/models.dart';
 import '../../data/importer.dart';
+import '../../data/thumbnails.dart';
 import '../../data/library_backup.dart';
 import '../i18n.dart';
 import 'duplicate_media_screen.dart';
@@ -62,10 +63,21 @@ Future<String> _storageText(List<MediaItem> media, String languageCode) async {
   return '${formatVideoCount(media.length, languageCode)}\n${(bytes / 1048576).toStringAsFixed(1)} MB';
 }
 
+int _countNewLibraryItems(
+  List<MediaItem> items,
+  Map<String, String> mappings,
+  Set<String> existingIds,
+) => items
+    .map((item) => mappings[item.id] ?? item.id)
+    .where((id) => !existingIds.contains(id))
+    .toSet()
+    .length;
+
 class LibraryManagementScreen extends ConsumerWidget {
   const LibraryManagementScreen({super.key});
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final mediaCount = ref.watch(libraryProvider).savedMedia.length;
     return Scaffold(
       appBar: AppBar(title: Text(ref.tr('library'))),
       body: ListView(
@@ -103,34 +115,19 @@ class LibraryManagementScreen extends ConsumerWidget {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.link_rounded),
-            title: Text(ref.tr('relink_missing_media')),
-            subtitle: Text(ref.tr('relink_missing_media_desc')),
-            onTap: () => _relinkMissing(context, ref),
-          ),
-          ListTile(
-            leading: const Icon(Icons.fact_check_outlined),
-            title: Text(ref.tr('check_library')),
-            subtitle: Text(ref.tr('check_library_desc')),
-            onTap: () => _checkLibrary(context, ref),
-          ),
-          ListTile(
-            leading: const Icon(Icons.copy_all_rounded),
-            title: Text(ref.tr('possible_duplicates')),
-            subtitle: Text(ref.tr('possible_duplicates_desc')),
+            leading: const Icon(Icons.rule_folder_outlined),
+            title: Text(ref.tr('organize_library')),
+            subtitle: Text(ref.tr('organize_library_desc')),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
-                builder: (_) => const DuplicateMediaScreen(),
+                builder: (_) => const LibraryCleanupScreen(),
               ),
             ),
           ),
           ListTile(
             leading: const Icon(Icons.delete_sweep_outlined),
-            title: Text(ref.tr('recently_deleted')),
-            subtitle: Text(ref.tr('trash_desc')),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const TrashScreen()),
-            ),
+            title: Text(ref.tr('empty_trash')),
+            onTap: () => TrashScreen.emptyAll(context, ref),
           ),
           ListTile(
             leading: const Icon(Icons.ios_share_rounded),
@@ -141,6 +138,7 @@ class LibraryManagementScreen extends ConsumerWidget {
           ListTile(
             leading: const Icon(Icons.storage),
             title: Text(ref.tr('storage')),
+            subtitle: Text(ref.videosCount(mediaCount)),
             onTap: () => _storage(context, ref),
           ),
           ListTile(
@@ -207,20 +205,56 @@ class LibraryManagementScreen extends ConsumerWidget {
         ref,
         (p) => importer.pickAndImport(
           skipSourcePaths: _existingSources(ref),
+          onPathsSelected: (paths) async {
+            final selected = paths.toSet();
+            final existing = ref
+                .read(libraryProvider)
+                .savedMedia
+                .where(
+                  (item) =>
+                      item.origin == 'referenced' &&
+                      selected.contains(item.localPath) &&
+                      isVideoPath(item.localPath) &&
+                      item.thumbnailPath == null,
+                )
+                .toList(growable: false);
+            for (final item in existing) {
+              final thumbnail = await ThumbnailService.forMedia(
+                mediaId: item.id,
+                localPath: item.localPath,
+              );
+              if (thumbnail != null) {
+                await ref
+                    .read(libraryProvider.notifier)
+                    .updateMediaThumbnail(item.id, thumbnail.path);
+              }
+            }
+          },
           requestArtistOverride: () => _promptImportArtist(context, ref),
           onProgress: p,
         ),
       );
       if (!context.mounted) return;
-      if (items.isEmpty) {
+      if (items.isEmpty) return;
+      final existingIds = ref
+          .read(libraryProvider)
+          .savedMedia
+          .map((item) => item.id)
+          .toSet();
+      final mappings = await ref.read(libraryProvider.notifier).addMedia(items);
+      if (!context.mounted) return;
+      final addedCount = _countNewLibraryItems(items, mappings, existingIds);
+      if (addedCount == 0) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ref.tr('no_new_videos'))));
         return;
       }
-      await ref.read(libraryProvider.notifier).addMedia(items);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              ref.tr('imported_count').replaceAll('{count}', '${items.length}'),
+              ref.tr('imported_count').replaceAll('{count}', '$addedCount'),
             ),
           ),
         );
@@ -256,12 +290,26 @@ class LibraryManagementScreen extends ConsumerWidget {
         }
         return;
       }
-      await ref.read(libraryProvider.notifier).addMedia(items);
+      final existingIds = ref
+          .read(libraryProvider)
+          .savedMedia
+          .map((item) => item.id)
+          .toSet();
+      final mappings = await ref.read(libraryProvider.notifier).addMedia(items);
+      final addedCount = _countNewLibraryItems(items, mappings, existingIds);
+      if (addedCount == 0) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(ref.tr('no_new_videos'))));
+        }
+        return;
+      }
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              ref.tr('imported_count').replaceAll('{count}', '${items.length}'),
+              ref.tr('imported_count').replaceAll('{count}', '$addedCount'),
             ),
           ),
         );
@@ -301,14 +349,26 @@ class LibraryManagementScreen extends ConsumerWidget {
         }
         return;
       }
-      await ref.read(libraryProvider.notifier).addMedia(items);
+      final existingIds = ref
+          .read(libraryProvider)
+          .savedMedia
+          .map((item) => item.id)
+          .toSet();
+      final mappings = await ref.read(libraryProvider.notifier).addMedia(items);
+      final addedCount = _countNewLibraryItems(items, mappings, existingIds);
+      if (addedCount == 0) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(ref.tr('no_new_videos'))));
+        }
+        return;
+      }
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              ref
-                  .tr('referenced_count')
-                  .replaceAll('{count}', '${items.length}'),
+              ref.tr('referenced_count').replaceAll('{count}', '$addedCount'),
             ),
           ),
         );
@@ -632,17 +692,9 @@ class LibraryManagementScreen extends ConsumerWidget {
                           tooltip: ref.tr('locate_file'),
                           icon: const Icon(Icons.search_rounded),
                           onPressed: () async {
-                            final picked = await FilePicker.platform.pickFiles(
-                              type: FileType.custom,
-                              allowedExtensions: [
-                                ...videoExtensions,
-                                ...audioExtensions,
-                              ],
-                            );
-                            final files = picked?.files;
-                            final path = files == null || files.isEmpty
-                                ? null
-                                : files.first.path;
+                            final path = await ref
+                                .read(importerProvider)
+                                .pickSingleMediaFile();
                             if (path == null) return;
                             await ref
                                 .read(libraryProvider.notifier)
@@ -863,6 +915,168 @@ class LibraryManagementScreen extends ConsumerWidget {
       }
     }
   }
+}
+
+class LibraryCleanupScreen extends ConsumerStatefulWidget {
+  const LibraryCleanupScreen({super.key});
+
+  @override
+  ConsumerState<LibraryCleanupScreen> createState() =>
+      _LibraryCleanupScreenState();
+}
+
+class _LibraryCleanupScreenState extends ConsumerState<LibraryCleanupScreen> {
+  int _section = 0;
+
+  static const _tabs = <(IconData, String)>[
+    (Icons.link_rounded, 'relink_missing_media'),
+    (Icons.fact_check_outlined, 'check_library'),
+    (Icons.copy_all_rounded, 'possible_duplicates'),
+    (Icons.delete_outline_rounded, 'recently_deleted'),
+  ];
+
+  Widget _tabButton(int index, bool compact) {
+    final (icon, labelKey) = _tabs[index];
+    final selected = _section == index;
+    final color = Theme.of(context).colorScheme;
+    if (compact) {
+      return ChoiceChip(
+        label: Text(ref.tr(labelKey)),
+        avatar: Icon(icon, size: 17),
+        selected: selected,
+        showCheckmark: false,
+        onSelected: (_) => setState(() => _section = index),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      child: ListTile(
+        leading: Icon(icon, size: 19),
+        title: Text(
+          ref.tr(labelKey),
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? color.primary : null,
+          ),
+        ),
+        selected: selected,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        onTap: () => setState(() => _section = index),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final content = IndexedStack(
+      index: _section,
+      children: [
+        _CleanupActionTab(
+          icon: Icons.link_rounded,
+          title: ref.tr('relink_missing_media'),
+          description: ref.tr('relink_missing_media_desc'),
+          actionLabel: ref.tr('relink_missing_media'),
+          onPressed: () => LibraryManagementScreen._relinkMissing(context, ref),
+        ),
+        _CleanupActionTab(
+          icon: Icons.fact_check_outlined,
+          title: ref.tr('check_library'),
+          description: ref.tr('check_library_desc'),
+          actionLabel: ref.tr('check_library'),
+          onPressed: () => LibraryManagementScreen._checkLibrary(context, ref),
+        ),
+        const DuplicateMediaScreen(),
+        const TrashScreen(),
+      ],
+    );
+    return Scaffold(
+      appBar: AppBar(title: Text(ref.tr('organize_library'))),
+      body: wide
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 220,
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(8, 12, 8, 12),
+                    children: [
+                      for (var i = 0; i < _tabs.length; i++)
+                        _tabButton(i, false),
+                    ],
+                  ),
+                ),
+                const VerticalDivider(width: 1),
+                Expanded(child: content),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      for (var i = 0; i < _tabs.length; i++)
+                        _tabButton(i, true),
+                    ],
+                  ),
+                ),
+                Expanded(child: content),
+              ],
+            ),
+    );
+  }
+}
+
+class _CleanupActionTab extends StatelessWidget {
+  const _CleanupActionTab({
+    required this.icon,
+    required this.title,
+    required this.description,
+    required this.actionLabel,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String title;
+  final String description;
+  final String actionLabel;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 520),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(icon, size: 32),
+                const SizedBox(height: 16),
+                Text(title, style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 8),
+                Text(description),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: onPressed,
+                  icon: Icon(icon),
+                  label: Text(actionLabel),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Runs [run] while showing a blocking progress dialog, but only if the

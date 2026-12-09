@@ -7,15 +7,16 @@ import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../app_state.dart';
-import '../../data/importer.dart' show isVideoPath;
+import '../../data/importer.dart';
 import '../../domain/models.dart';
+import '../../domain/creator_names.dart';
 import '../../playback/playback_engine.dart';
 import '../../playback/playback_controller.dart';
 import '../i18n.dart';
 import '../theme.dart';
-import '../widgets/artwork_audio_timing_editor.dart';
 import '../widgets/lyrics_editor_dialog.dart';
 import '../widgets/metadata_fields.dart';
+import '../widgets/sync_position_editor.dart';
 
 Future<void> showMediaMetadataEditor(
   BuildContext context,
@@ -55,6 +56,17 @@ Future<void> showMediaMetadataEditor(
         ? _formatLyricsOffset(media.artworkAudioEndMs)
         : '',
   );
+  final videoSyncPositionController = TextEditingController(
+    text: _formatSyncPosition(media.videoSyncPositionMs),
+  );
+  final artworkSyncPositionController = TextEditingController(
+    text: _formatSyncPosition(media.artworkSyncPositionMs),
+  );
+  final videoSyncDelayController = TextEditingController(
+    text: _formatLyricsOffset(
+      media.videoSyncPositionMs - media.artworkSyncPositionMs,
+    ),
+  );
   final videoLyricsOffsetFromArtworkController = TextEditingController(
     text: _formatLyricsOffset(
       media.lyricsOffsetForView(artwork: false) -
@@ -63,6 +75,7 @@ Future<void> showMediaMetadataEditor(
   );
   var separateLyricsByView = media.separateLyricsByView;
   var viewAvailability = media.viewAvailability;
+  var viewSyncEnabled = media.viewSyncEnabled;
   var artworkLyricsOffsetFollowsVideo = media.artworkLyricsOffsetFollowsVideo;
   var videoLyricsTimingRelativeToArtwork =
       media.separateLyricsByView && !media.artworkLyricsOffsetFollowsVideo;
@@ -70,12 +83,10 @@ Future<void> showMediaMetadataEditor(
   String? artworkAudioPath = media.artworkAudioPath;
   String? selectedArtworkAudioPath;
   var clearArtworkAudio = false;
-  final audioSourceChoices = ref
+  if (!ref
       .read(libraryProvider)
       .savedMedia
-      .where((item) => !isVideoPath(item.localPath))
-      .toList();
-  if (!audioSourceChoices.any((item) => item.id == artworkAudioMediaId)) {
+      .any((item) => item.id == artworkAudioMediaId)) {
     artworkAudioMediaId = null;
   }
   String? selectedArtworkPath;
@@ -93,9 +104,13 @@ Future<void> showMediaMetadataEditor(
   var editLyricsAfterClose = false;
   var creatorWasEdited = false;
   final creatorFieldKey = GlobalKey<CreatorNamesFieldState>();
+  final creatorSuggestions = uniqueCreatorNames(
+    ref.read(libraryProvider).savedMedia.map((item) => item.artist),
+  );
   var deleteMediaAfterClose = false;
   DialogRoute<bool>? dialogRoute;
   final allowDialogPop = ValueNotifier(false);
+  Future<void> Function()? saveAndCloseDialog;
 
   bool hasUnsavedChanges() =>
       titleController.text != media.title ||
@@ -117,6 +132,15 @@ Future<void> showMediaMetadataEditor(
           (media.artworkAudioEndMs > 0
               ? _formatLyricsOffset(media.artworkAudioEndMs)
               : '') ||
+      videoSyncPositionController.text !=
+          _formatSyncPosition(media.videoSyncPositionMs) ||
+      artworkSyncPositionController.text !=
+          _formatSyncPosition(media.artworkSyncPositionMs) ||
+      videoSyncDelayController.text !=
+          _formatLyricsOffset(
+            media.videoSyncPositionMs - media.artworkSyncPositionMs,
+          ) ||
+      viewSyncEnabled != media.viewSyncEnabled ||
       videoLyricsOffsetFromArtworkController.text !=
           _formatLyricsOffset(
             media.lyricsOffsetForView(artwork: false) -
@@ -156,7 +180,12 @@ Future<void> showMediaMetadataEditor(
   Future<void> requestDialogClose(
     BuildContext dialogContext, {
     bool openLyrics = false,
+    bool autoSave = false,
   }) async {
+    if (autoSave) {
+      await saveAndCloseDialog?.call();
+      return;
+    }
     if (hasUnsavedChanges()) {
       final discard = await showDialog<bool>(
         context: dialogContext,
@@ -182,6 +211,28 @@ Future<void> showMediaMetadataEditor(
     await closeDialogRoute(dialogContext, result: false);
   }
 
+  void applyVideoSyncDelayToAnchors() {
+    final delayMs = _parseLyricsOffset(videoSyncDelayController.text);
+    if (delayMs == null) return;
+    final currentVideo =
+        _parseSyncPosition(videoSyncPositionController.text) ??
+        media.videoSyncPositionMs;
+    final currentArtwork =
+        _parseSyncPosition(artworkSyncPositionController.text) ??
+        media.artworkSyncPositionMs;
+    final sharedMoment = currentVideo < currentArtwork
+        ? currentVideo
+        : currentArtwork;
+    final positiveDelay = delayMs > 0 ? delayMs : 0;
+    final negativeDelay = delayMs < 0 ? -delayMs : 0;
+    videoSyncPositionController.text = _formatSyncPosition(
+      sharedMoment + positiveDelay,
+    );
+    artworkSyncPositionController.text = _formatSyncPosition(
+      sharedMoment + negativeDelay,
+    );
+  }
+
   String timingPreviewSourcePath() {
     if (selectedArtworkAudioPath != null) return selectedArtworkAudioPath!;
     if (clearArtworkAudio) return media.localPath;
@@ -193,7 +244,13 @@ Future<void> showMediaMetadataEditor(
     return media.localPath;
   }
 
-  Future<void> startTimingPreview({required bool autoplay}) async {
+  Future<void> startTimingPreview({
+    required bool autoplay,
+    String? sourcePath,
+    int? sourceStartMs,
+    bool showVideo = false,
+    String? previewId,
+  }) async {
     final engine = ref.read(engineProvider);
     final queueNotifier = ref.read(queueProvider.notifier);
     queueBeforeTimingPreview ??= ref
@@ -210,16 +267,24 @@ Future<void> showMediaMetadataEditor(
     // video while the user is adjusting its timing.
     queueNotifier.start([media.id], shuffle: false);
     queueNotifier.setRepeat('off');
-    await engine.setVideoTrackEnabled(false);
-    final startMs = (_parseLyricsOffset(artworkAudioOffsetController.text) ?? 0)
-        .clamp(0, 1 << 62);
+    await engine.setVideoTrackEnabled(showVideo);
+    final startMs =
+        (sourceStartMs ??
+                _parseLyricsOffset(artworkAudioOffsetController.text) ??
+                0)
+            .clamp(0, 1 << 62);
     final endMs = _parseLyricsOffset(artworkAudioEndController.text) ?? 0;
     await engine.load(
       PlaybackSource(
-        mediaId: '${media.id}_timing_preview',
-        uri: timingPreviewSourcePath(),
+        mediaId: previewId ?? '${media.id}_timing_preview',
+        uri: sourcePath ?? timingPreviewSourcePath(),
         start: Duration(milliseconds: startMs),
-        end: endMs > 0 ? Duration(milliseconds: endMs) : null,
+        end: sourcePath == null && endMs > 0
+            ? Duration(milliseconds: endMs)
+            : null,
+        pipArtworkPath: showVideo
+            ? null
+            : media.artworkPath ?? media.thumbnailPath,
       ),
       autoplay: autoplay,
     );
@@ -250,8 +315,12 @@ Future<void> showMediaMetadataEditor(
       if (oldMedia != null && oldPlayback != null && oldPlayback.initialized) {
         var sourcePath = oldMedia.localPath;
         var timelineOffsetMs = 0;
+        if (oldView == PlayerViewMode.image || oldMedia.viewSyncEnabled) {
+          timelineOffsetMs = oldMedia.playbackAnchorMs(
+            artwork: oldView == PlayerViewMode.image,
+          );
+        }
         if (oldView == PlayerViewMode.image) {
-          timelineOffsetMs = oldMedia.artworkAudioOffsetMs;
           if (oldMedia.artworkAudioMediaId != null) {
             sourcePath =
                 ref
@@ -296,8 +365,52 @@ Future<void> showMediaMetadataEditor(
   try {
     dialogRoute = DialogRoute<bool>(
       context: context,
-      barrierDismissible: false,
+      barrierDismissible: true,
       builder: (dialogContext) {
+        saveAndCloseDialog = () async {
+          FocusManager.instance.primaryFocus?.unfocus();
+          final discText = discController.text.trim();
+          final disc = int.tryParse(discText);
+          if (discText.isNotEmpty && (disc == null || disc < 1)) {
+            messenger.showSnackBar(
+              SnackBar(content: Text(tr('invalid_disc_number'))),
+            );
+            return;
+          }
+          final trackText = trackController.text.trim();
+          final number = int.tryParse(trackText);
+          if (trackText.isNotEmpty && (number == null || number < 1)) {
+            messenger.showSnackBar(
+              SnackBar(content: Text(tr('invalid_track_number'))),
+            );
+            return;
+          }
+          final audioStartMs = _parseLyricsOffset(
+            artworkAudioOffsetController.text,
+          );
+          final audioEndText = artworkAudioEndController.text.trim();
+          final audioEndMs = audioEndText.isEmpty
+              ? null
+              : _parseLyricsOffset(audioEndText);
+          if (audioStartMs == null ||
+              (audioEndText.isNotEmpty &&
+                  (audioEndMs == null || audioEndMs < 0))) {
+            messenger.showSnackBar(
+              SnackBar(content: Text(tr('invalid_lyrics_timing'))),
+            );
+            return;
+          }
+          if (audioEndMs != null &&
+              audioEndMs > 0 &&
+              audioEndMs <= audioStartMs.clamp(0, 1 << 62)) {
+            messenger.showSnackBar(
+              SnackBar(content: Text(tr('trim_end_after_start'))),
+            );
+            return;
+          }
+          creatorFieldKey.currentState?.commitPendingInput();
+          await closeDialogRoute(dialogContext, result: true);
+        };
         final isDark = Theme.of(dialogContext).brightness == Brightness.dark;
         final textColor = themeTextPrimary(dialogContext);
         final subtle = themeTextSub(dialogContext);
@@ -307,872 +420,799 @@ Future<void> showMediaMetadataEditor(
           builder: (context, canPop, _) => PopScope<bool>(
             canPop: canPop,
             onPopInvokedWithResult: (didPop, _) {
-              if (!didPop) unawaited(requestDialogClose(dialogContext));
+              if (!didPop) {
+                unawaited(requestDialogClose(dialogContext, autoSave: true));
+              }
             },
             child: Dialog(
               backgroundColor: Colors.transparent,
               insetPadding: const EdgeInsets.symmetric(horizontal: 24),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 440),
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(24, 22, 24, 18),
-                  decoration: BoxDecoration(
-                    color: themeCard(dialogContext),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: border),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(
-                          alpha: isDark ? 0.35 : 0.12,
-                        ),
-                        blurRadius: 28,
-                        offset: const Offset(0, 12),
-                      ),
-                    ],
-                  ),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          tr('metadata_edit_title'),
-                          style: TextStyle(
-                            color: textColor,
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.3,
+                constraints: BoxConstraints(
+                  maxWidth: 440,
+                  maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.88,
+                ),
+                child: SizedBox(
+                  height: (MediaQuery.sizeOf(dialogContext).height * 0.88)
+                      .clamp(0.0, 760.0)
+                      .toDouble(),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(24, 22, 24, 18),
+                    decoration: BoxDecoration(
+                      color: themeCard(dialogContext),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: border),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.35 : 0.12,
                           ),
+                          blurRadius: 28,
+                          offset: const Offset(0, 12),
                         ),
-                        const SizedBox(height: 22),
-                        MetadataField(
-                          label: tr('metadata_title'),
-                          controller: titleController,
-                          autofocus: !focusCreator,
-                          textColor: textColor,
-                          labelColor: subtle,
-                          borderColor: border,
-                          isDark: isDark,
-                        ),
-                        const SizedBox(height: 16),
-                        CreatorNamesField(
-                          key: creatorFieldKey,
-                          initialValue: media.artist,
-                          textColor: textColor,
-                          labelColor: subtle,
-                          borderColor: border,
-                          isDark: isDark,
-                          strings: tr,
-                          autofocusEntry: focusCreator,
-                          onChanged: (names) {
-                            creatorWasEdited = true;
-                            artistController.text = names.join('・');
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        for (final field in [
-                          (tr('album'), albumController),
-                          (tr('album_artist'), albumArtistController),
-                          (tr('disc_number'), discController),
-                          (tr('track_number'), trackController),
-                        ]) ...[
-                          MetadataField(
-                            label: field.$1,
-                            controller: field.$2,
-                            textColor: textColor,
-                            labelColor: subtle,
-                            borderColor: border,
-                            isDark: isDark,
-                            keyboardType:
-                                field.$2 == trackController ||
-                                    field.$2 == discController
-                                ? TextInputType.number
-                                : null,
-                          ),
-                          const SizedBox(height: 16),
-                        ],
-                        StatefulBuilder(
-                          builder: (context, setViewState) =>
-                              DropdownButtonFormField<MediaViewAvailability>(
-                                initialValue: viewAvailability,
-                                decoration: InputDecoration(
-                                  labelText: tr('player_view_availability'),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                                items: [
-                                  DropdownMenuItem(
-                                    value: MediaViewAvailability.both,
-                                    child: Text(tr('view_both')),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: MediaViewAvailability.mediaOnly,
-                                    child: Text(tr('view_video_only')),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: MediaViewAvailability.artworkOnly,
-                                    child: Text(tr('view_artwork_only')),
-                                  ),
-                                ],
-                                onChanged: (value) {
-                                  if (value == null) return;
-                                  setViewState(() => viewAvailability = value);
-                                },
-                              ),
-                        ),
-                        const SizedBox(height: 16),
-                        StatefulBuilder(
-                          builder: (context, setDialogState) => Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SwitchListTile.adaptive(
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(tr('lyrics_separate_timing')),
-                                value: separateLyricsByView,
-                                onChanged: (value) {
-                                  setDialogState(() {
-                                    if (value) {
-                                      final shared = _parseLyricsOffset(
-                                        lyricsOffsetController.text,
-                                      );
-                                      if (shared != null) {
-                                        videoLyricsOffsetController.text =
-                                            _formatLyricsOffset(shared);
-                                        artworkLyricsOffsetController.text =
-                                            _formatLyricsOffset(shared);
-                                      }
-                                    } else {
-                                      if (videoLyricsTimingRelativeToArtwork) {
-                                        final artworkOffset =
-                                            _parseLyricsOffset(
-                                              artworkLyricsOffsetController
-                                                  .text,
-                                            ) ??
-                                            0;
-                                        final relativeOffset =
-                                            _parseLyricsOffset(
-                                              videoLyricsOffsetFromArtworkController
-                                                  .text,
-                                            ) ??
-                                            0;
-                                        videoLyricsOffsetController.text =
-                                            _formatLyricsOffset(
-                                              artworkOffset + relativeOffset,
-                                            );
-                                        videoLyricsTimingRelativeToArtwork =
-                                            false;
-                                      }
-                                      lyricsOffsetController.text =
-                                          videoLyricsOffsetController.text;
-                                      if (artworkAudioMediaId == null) {
-                                        artworkLyricsOffsetFollowsVideo = true;
-                                      }
-                                    }
-                                    separateLyricsByView = value;
-                                  });
-                                },
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                tr('artwork_audio_source'),
-                                style: TextStyle(
-                                  color: subtle,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              DropdownButtonFormField<String?>(
-                                initialValue: artworkAudioMediaId,
-                                isExpanded: true,
-                                decoration: InputDecoration(
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 10,
-                                  ),
-                                ),
-                                items: [
-                                  DropdownMenuItem<String?>(
-                                    value: null,
-                                    child: Text(
-                                      tr('audio_source_same_as_video'),
-                                    ),
-                                  ),
-                                  for (final source in audioSourceChoices)
-                                    DropdownMenuItem<String?>(
-                                      value: source.id,
-                                      child: Text(
-                                        displayTitle(source.title),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                ],
-                                onChanged: (value) => setDialogState(() {
-                                  final videoOffset = separateLyricsByView
-                                      ? videoLyricsOffsetController.text
-                                      : lyricsOffsetController.text;
-                                  if (artworkLyricsOffsetFollowsVideo) {
-                                    artworkLyricsOffsetController
-                                        .text = _formatLyricsOffset(
-                                      (_parseLyricsOffset(videoOffset) ?? 0) +
-                                          (_parseLyricsOffset(
-                                                artworkAudioOffsetController
-                                                    .text,
-                                              ) ??
-                                              0),
-                                    );
-                                  }
-                                  artworkAudioMediaId = value;
-                                  artworkAudioPath = null;
-                                  selectedArtworkAudioPath = null;
-                                  clearArtworkAudio = false;
-                                }),
-                              ),
-                              const SizedBox(height: 8),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: OutlinedButton.icon(
-                                      onPressed: () async {
-                                        final result = await FilePicker.platform
-                                            .pickFiles(
-                                              type: FileType.audio,
-                                              allowMultiple: false,
-                                              withData: false,
-                                            );
-                                        final path = result?.files.single.path;
-                                        if (path == null) return;
-                                        setDialogState(() {
-                                          final videoOffset =
-                                              separateLyricsByView
-                                              ? videoLyricsOffsetController.text
-                                              : lyricsOffsetController.text;
-                                          if (artworkLyricsOffsetFollowsVideo) {
-                                            artworkLyricsOffsetController.text =
-                                                videoOffset;
-                                          }
-                                          selectedArtworkAudioPath = path;
-                                          artworkAudioPath = path;
-                                          artworkAudioMediaId = null;
-                                          clearArtworkAudio = false;
-                                        });
-                                      },
-                                      icon: const Icon(
-                                        Icons.audio_file_outlined,
-                                      ),
-                                      label: Text(tr('choose_audio_file')),
-                                    ),
-                                  ),
-                                  if (artworkAudioPath != null ||
-                                      selectedArtworkAudioPath != null)
-                                    IconButton(
-                                      tooltip: tr('clear_audio_source'),
-                                      onPressed: () => setDialogState(() {
-                                        artworkAudioPath = null;
-                                        selectedArtworkAudioPath = null;
-                                        artworkAudioMediaId = null;
-                                        clearArtworkAudio = true;
-                                      }),
-                                      icon: const Icon(
-                                        Icons.delete_outline_rounded,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              if (artworkAudioPath != null ||
-                                  selectedArtworkAudioPath != null) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  (selectedArtworkAudioPath ??
-                                          artworkAudioPath)!
-                                      .split(Platform.pathSeparator)
-                                      .last,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: themeTextSub(context),
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 4),
-                              Text(
-                                tr('artwork_audio_source_hint'),
-                                style: TextStyle(color: subtle, fontSize: 11),
-                              ),
-                              const SizedBox(height: 12),
-                              SizedBox(
-                                width: double.infinity,
-                                child: OutlinedButton.icon(
-                                  onPressed: () async {
-                                    await showDialog<void>(
-                                      context: dialogContext,
-                                      barrierDismissible: false,
-                                      builder: (_) => ArtworkAudioTimingEditor(
-                                        engine: ref.read(engineProvider),
-                                        sourcePath: timingPreviewSourcePath(),
-                                        startController:
-                                            artworkAudioOffsetController,
-                                        endController:
-                                            artworkAudioEndController,
-                                        onPreparePreview: startTimingPreview,
-                                        onRestorePlayback: restoreTimingPreview,
-                                        onError: (error) =>
-                                            messenger.showSnackBar(
-                                              SnackBar(content: Text('$error')),
-                                            ),
-                                        tr: tr,
-                                      ),
-                                    );
-                                    setDialogState(() {});
-                                  },
-                                  icon: const Icon(Icons.tune_rounded),
-                                  label: Text(tr('adjust_audio_position')),
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${tr('trim_start')}: ${artworkAudioOffsetController.text}  ·  '
-                                '${tr('trim_end')}: ${artworkAudioEndController.text.trim().isEmpty ? tr('source_end') : artworkAudioEndController.text}',
-                                style: TextStyle(color: subtle, fontSize: 11),
-                              ),
-                              const SizedBox(height: 4),
-                              SwitchListTile.adaptive(
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(
-                                  tr('video_timing_relative_to_artwork'),
-                                ),
-                                value: videoLyricsTimingRelativeToArtwork,
-                                onChanged: (value) => setDialogState(() {
-                                  if (value) {
-                                    final videoOffset =
-                                        _parseLyricsOffset(
-                                          videoLyricsOffsetController.text,
-                                        ) ??
-                                        _parseLyricsOffset(
-                                          lyricsOffsetController.text,
-                                        ) ??
-                                        0;
-                                    final artworkOffset =
-                                        _parseLyricsOffset(
-                                          artworkLyricsOffsetController.text,
-                                        ) ??
-                                        0;
-                                    videoLyricsOffsetFromArtworkController
-                                        .text = _formatLyricsOffset(
-                                      videoOffset - artworkOffset,
-                                    );
-                                    separateLyricsByView = true;
-                                    artworkLyricsOffsetFollowsVideo = false;
-                                  } else {
-                                    final artworkOffset =
-                                        _parseLyricsOffset(
-                                          artworkLyricsOffsetController.text,
-                                        ) ??
-                                        0;
-                                    final relativeOffset =
-                                        _parseLyricsOffset(
-                                          videoLyricsOffsetFromArtworkController
-                                              .text,
-                                        ) ??
-                                        0;
-                                    videoLyricsOffsetController.text =
-                                        _formatLyricsOffset(
-                                          artworkOffset + relativeOffset,
-                                        );
-                                  }
-                                  videoLyricsTimingRelativeToArtwork = value;
-                                }),
-                              ),
-                              if (!videoLyricsTimingRelativeToArtwork)
-                                SwitchListTile.adaptive(
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text(
-                                    tr('artwork_timing_follows_video'),
-                                  ),
-                                  value: artworkLyricsOffsetFollowsVideo,
-                                  onChanged: (value) => setDialogState(() {
-                                    if (!artworkLyricsOffsetFollowsVideo) {
-                                      final videoOffset = separateLyricsByView
-                                          ? videoLyricsOffsetController.text
-                                          : lyricsOffsetController.text;
-                                      artworkLyricsOffsetController
-                                          .text = _formatLyricsOffset(
-                                        (_parseLyricsOffset(videoOffset) ?? 0) -
-                                            (_parseLyricsOffset(
-                                                  artworkAudioOffsetController
-                                                      .text,
-                                                ) ??
-                                                0),
-                                      );
-                                    }
-                                    artworkLyricsOffsetFollowsVideo = value;
-                                  }),
-                                ),
-                              if (videoLyricsTimingRelativeToArtwork) ...[
-                                MetadataField(
-                                  label: tr('lyrics_timing_for_artwork'),
-                                  controller: artworkLyricsOffsetController,
-                                  textColor: textColor,
-                                  labelColor: subtle,
-                                  borderColor: border,
-                                  isDark: isDark,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                ),
-                                const SizedBox(height: 12),
-                                MetadataField(
-                                  label: tr('video_timing_from_artwork'),
-                                  controller:
-                                      videoLyricsOffsetFromArtworkController,
-                                  textColor: textColor,
-                                  labelColor: subtle,
-                                  borderColor: border,
-                                  isDark: isDark,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                ),
-                                const SizedBox(height: 5),
-                                Text(
-                                  tr('video_timing_from_artwork_hint'),
-                                  style: TextStyle(color: subtle, fontSize: 11),
-                                ),
-                              ] else if (separateLyricsByView ||
-                                  artworkAudioMediaId != null ||
-                                  artworkAudioPath != null ||
-                                  !artworkLyricsOffsetFollowsVideo) ...[
-                                MetadataField(
-                                  label: tr('lyrics_timing_for_video'),
-                                  controller: videoLyricsOffsetController,
-                                  textColor: textColor,
-                                  labelColor: subtle,
-                                  borderColor: border,
-                                  isDark: isDark,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                  enabled: separateLyricsByView,
-                                ),
-                                const SizedBox(height: 12),
-                                MetadataField(
-                                  label: tr('lyrics_timing_for_artwork'),
-                                  controller: artworkLyricsOffsetController,
-                                  textColor: textColor,
-                                  labelColor: subtle,
-                                  borderColor: border,
-                                  isDark: isDark,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                ),
-                                const SizedBox(height: 5),
-                                Text(
-                                  tr('lyrics_timing_hint'),
-                                  style: TextStyle(color: subtle, fontSize: 11),
-                                ),
-                              ] else ...[
-                                MetadataField(
-                                  label: tr('lyrics_timing'),
-                                  controller: lyricsOffsetController,
-                                  textColor: textColor,
-                                  labelColor: subtle,
-                                  borderColor: border,
-                                  isDark: isDark,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                ),
-                                const SizedBox(height: 5),
-                                Text(
-                                  tr('lyrics_timing_hint'),
-                                  style: TextStyle(color: subtle, fontSize: 11),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        if (media.lyricsPath != null) ...[
-                          const SizedBox(height: 10),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: OutlinedButton.icon(
-                              onPressed: () => requestDialogClose(
-                                dialogContext,
-                                openLyrics: true,
-                              ),
-                              icon: const Icon(Icons.edit_note_rounded),
-                              label: Text(tr('lyrics_editor_title')),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 18),
-                        StatefulBuilder(
-                          builder: (context, setDialogState) {
-                            Widget imageSelector({
-                              required String label,
-                              required String? existingPath,
-                              required String? selectedPath,
-                              required bool cleared,
-                              required String? pendingPath,
-                              required bool pendingClear,
-                              required IconData icon,
-                              required ValueChanged<String> onChoose,
-                              required VoidCallback onClear,
-                              required VoidCallback onConfirm,
-                            }) {
-                              final currentPath = cleared
-                                  ? null
-                                  : (selectedPath ?? existingPath);
-                              final previewPath = pendingClear
-                                  ? null
-                                  : (pendingPath ?? currentPath);
-                              final hasPendingChoice =
-                                  pendingClear || pendingPath != null;
-                              return Column(
+                      ],
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    label,
+                                    tr('metadata_edit_title'),
                                     style: TextStyle(
-                                      color: subtle,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
+                                      color: textColor,
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.3,
                                     ),
                                   ),
-                                  const SizedBox(height: 8),
-                                  Row(
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(8),
-                                        child: SizedBox(
-                                          width: 56,
-                                          height: 56,
-                                          child: previewPath == null
-                                              ? ColoredBox(
-                                                  color: const Color(
-                                                    0x22000000,
-                                                  ),
-                                                  child: Icon(icon),
-                                                )
-                                              : Image.file(
-                                                  File(previewPath),
-                                                  fit: BoxFit.cover,
-                                                  errorBuilder: (_, _, _) =>
-                                                      const Icon(
-                                                        Icons
-                                                            .broken_image_outlined,
-                                                      ),
-                                                ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      OutlinedButton.icon(
-                                        icon: Icon(icon),
-                                        label: Text(tr('choose_artwork')),
-                                        onPressed: () async {
-                                          final result = await FilePicker
-                                              .platform
-                                              .pickFiles(
-                                                type: FileType.image,
-                                                allowMultiple: false,
-                                                withData: false,
-                                              );
-                                          final path =
-                                              result?.files.single.path;
-                                          if (path != null) {
-                                            setDialogState(
-                                              () => onChoose(path),
-                                            );
-                                          }
-                                        },
-                                      ),
-                                      if (previewPath != null)
-                                        IconButton(
-                                          tooltip: tr('clear_artwork'),
-                                          icon: const Icon(
-                                            Icons.delete_outline_rounded,
-                                          ),
-                                          onPressed: () => setDialogState(() {
-                                            onClear();
-                                          }),
-                                        ),
-                                    ],
+                                  const SizedBox(height: 22),
+                                  MetadataField(
+                                    label: tr('metadata_title'),
+                                    controller: titleController,
+                                    autofocus: !focusCreator,
+                                    textColor: textColor,
+                                    labelColor: subtle,
+                                    borderColor: border,
+                                    isDark: isDark,
                                   ),
-                                  if (hasPendingChoice) ...[
-                                    const SizedBox(height: 8),
-                                    FilledButton.icon(
-                                      icon: const Icon(Icons.check_rounded),
-                                      label: Text(tr('confirm_image_choice')),
-                                      onPressed: () => setDialogState(() {
-                                        onConfirm();
-                                      }),
+                                  const SizedBox(height: 16),
+                                  CreatorNamesField(
+                                    key: creatorFieldKey,
+                                    initialValue: media.artist,
+                                    textColor: textColor,
+                                    labelColor: subtle,
+                                    borderColor: border,
+                                    isDark: isDark,
+                                    strings: tr,
+                                    suggestions: creatorSuggestions,
+                                    autofocusEntry: focusCreator,
+                                    onChanged: (names) {
+                                      creatorWasEdited = true;
+                                      artistController.text = names.join('・');
+                                    },
+                                  ),
+                                  const SizedBox(height: 16),
+                                  for (final field in [
+                                    (tr('album'), albumController),
+                                    (tr('album_artist'), albumArtistController),
+                                    (tr('disc_number'), discController),
+                                    (tr('track_number'), trackController),
+                                  ]) ...[
+                                    MetadataField(
+                                      label: field.$1,
+                                      controller: field.$2,
+                                      textColor: textColor,
+                                      labelColor: subtle,
+                                      borderColor: border,
+                                      isDark: isDark,
+                                      keyboardType:
+                                          field.$2 == trackController ||
+                                              field.$2 == discController
+                                          ? TextInputType.number
+                                          : null,
                                     ),
+                                    const SizedBox(height: 16),
                                   ],
-                                ],
-                              );
-                            }
-
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                imageSelector(
-                                  label: tr('artwork'),
-                                  existingPath: media.artworkPath,
-                                  selectedPath: selectedArtworkPath,
-                                  cleared: clearArtwork,
-                                  pendingPath: pendingArtworkPath,
-                                  pendingClear: pendingClearArtwork,
-                                  icon: Icons.album_outlined,
-                                  onChoose: (path) {
-                                    pendingArtworkPath = path;
-                                    pendingClearArtwork = false;
-                                  },
-                                  onClear: () {
-                                    pendingArtworkPath = null;
-                                    pendingClearArtwork = true;
-                                  },
-                                  onConfirm: () {
-                                    selectedArtworkPath = pendingArtworkPath;
-                                    clearArtwork = pendingClearArtwork;
-                                    pendingArtworkPath = null;
-                                    pendingClearArtwork = false;
-                                  },
-                                ),
-                                const SizedBox(height: 16),
-                                imageSelector(
-                                  label: tr('thumbnail_label'),
-                                  existingPath: media.thumbnailPath,
-                                  selectedPath: selectedThumbnailPath,
-                                  cleared: clearThumbnail,
-                                  pendingPath: pendingThumbnailPath,
-                                  pendingClear: pendingClearThumbnail,
-                                  icon: Icons.image_outlined,
-                                  onChoose: (path) {
-                                    pendingThumbnailPath = path;
-                                    pendingClearThumbnail = false;
-                                  },
-                                  onClear: () {
-                                    pendingThumbnailPath = null;
-                                    pendingClearThumbnail = true;
-                                  },
-                                  onConfirm: () {
-                                    selectedThumbnailPath =
-                                        pendingThumbnailPath;
-                                    clearThumbnail = pendingClearThumbnail;
-                                    pendingThumbnailPath = null;
-                                    pendingClearThumbnail = false;
-                                  },
-                                ),
-                              ],
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 24),
-                        OverflowBar(
-                          alignment: MainAxisAlignment.spaceBetween,
-                          overflowAlignment: OverflowBarAlignment.end,
-                          spacing: 8,
-                          overflowSpacing: 4,
-                          children: [
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
-                                foregroundColor: Colors.redAccent,
-                              ),
-                              icon: const Icon(Icons.delete_outline_rounded),
-                              label: Text(tr('delete_from_library_short')),
-                              onPressed: () async {
-                                final confirmed = await showDialog<bool>(
-                                  context: dialogContext,
-                                  builder: (confirmContext) => AlertDialog(
-                                    title: Text(tr('delete_from_library')),
-                                    content: Text(
-                                      tr(
-                                        'remove_media_confirm',
-                                      ).replaceAll('{title}', media.title),
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(
-                                          confirmContext,
-                                          false,
+                                  StatefulBuilder(
+                                    builder: (context, setViewState) =>
+                                        DropdownButtonFormField<
+                                          MediaViewAvailability
+                                        >(
+                                          initialValue: viewAvailability,
+                                          decoration: InputDecoration(
+                                            labelText: tr(
+                                              'player_view_availability',
+                                            ),
+                                            border: OutlineInputBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                          ),
+                                          items: [
+                                            DropdownMenuItem(
+                                              value: MediaViewAvailability.both,
+                                              child: Text(tr('view_both')),
+                                            ),
+                                            DropdownMenuItem(
+                                              value: MediaViewAvailability
+                                                  .mediaOnly,
+                                              child: Text(
+                                                tr('view_video_only'),
+                                              ),
+                                            ),
+                                            DropdownMenuItem(
+                                              value: MediaViewAvailability
+                                                  .artworkOnly,
+                                              child: Text(
+                                                tr('view_artwork_only'),
+                                              ),
+                                            ),
+                                          ],
+                                          onChanged: (value) {
+                                            if (value == null) return;
+                                            setViewState(
+                                              () => viewAvailability = value,
+                                            );
+                                          },
                                         ),
-                                        child: Text(tr('cancel')),
-                                      ),
-                                      FilledButton(
-                                        style: FilledButton.styleFrom(
-                                          backgroundColor: Colors.redAccent,
-                                        ),
-                                        onPressed: () =>
-                                            Navigator.pop(confirmContext, true),
-                                        child: Text(tr('delete')),
-                                      ),
-                                    ],
                                   ),
-                                );
-                                if (confirmed == true) {
-                                  deleteMediaAfterClose = true;
-                                  if (dialogContext.mounted) {
-                                    await closeDialogRoute(
-                                      dialogContext,
-                                      result: false,
-                                    );
+                                  const SizedBox(height: 16),
+                                  StatefulBuilder(
+                                    builder: (context, setAudioState) {
+                                      final library = ref.read(libraryProvider);
+                                      final linkedAudio =
+                                          artworkAudioMediaId == null
+                                          ? null
+                                          : library.byId(artworkAudioMediaId!);
+                                      final sourceLabel =
+                                          selectedArtworkAudioPath != null
+                                          ? selectedArtworkAudioPath!
+                                                .split(RegExp(r'[/\\]'))
+                                                .last
+                                          : clearArtworkAudio
+                                          ? tr('audio_source_same_as_video')
+                                          : linkedAudio?.title ??
+                                                (artworkAudioPath == null
+                                                    ? tr(
+                                                        'audio_source_same_as_video',
+                                                      )
+                                                    : artworkAudioPath!
+                                                          .split(
+                                                            RegExp(r'[/\\]'),
+                                                          )
+                                                          .last);
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            tr('artwork_audio_source'),
+                                            style: TextStyle(
+                                              color: subtle,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            sourceLabel,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(
+                                              context,
+                                            ).textTheme.bodyMedium,
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Wrap(
+                                            spacing: 8,
+                                            runSpacing: 8,
+                                            children: [
+                                              OutlinedButton.icon(
+                                                icon: const Icon(
+                                                  Icons.library_music_outlined,
+                                                ),
+                                                label: Text(
+                                                  tr(
+                                                    'choose_audio_from_library',
+                                                  ),
+                                                ),
+                                                onPressed: () async {
+                                                  final candidates = library
+                                                      .savedMedia
+                                                      .where(
+                                                        (candidate) =>
+                                                            candidate.id !=
+                                                                media.id &&
+                                                            !candidate
+                                                                .isTemporary,
+                                                      )
+                                                      .toList(growable: false);
+                                                  if (candidates.isEmpty) {
+                                                    messenger.showSnackBar(
+                                                      SnackBar(
+                                                        content: Text(
+                                                          tr('no_media'),
+                                                        ),
+                                                      ),
+                                                    );
+                                                    return;
+                                                  }
+                                                  final selected = await showDialog<MediaItem>(
+                                                    context: context,
+                                                    builder: (pickerContext) => AlertDialog(
+                                                      title: Text(
+                                                        tr(
+                                                          'choose_audio_from_library',
+                                                        ),
+                                                      ),
+                                                      content: SizedBox(
+                                                        width: 420,
+                                                        height: 420,
+                                                        child: ListView.separated(
+                                                          itemCount:
+                                                              candidates.length,
+                                                          separatorBuilder:
+                                                              (_, _) =>
+                                                                  const Divider(
+                                                                    height: 1,
+                                                                  ),
+                                                          itemBuilder: (_, index) {
+                                                            final candidate =
+                                                                candidates[index];
+                                                            return ListTile(
+                                                              title: Text(
+                                                                candidate.title,
+                                                                maxLines: 1,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
+                                                              ),
+                                                              subtitle:
+                                                                  candidate
+                                                                          .artist ==
+                                                                      null
+                                                                  ? null
+                                                                  : Text(
+                                                                      candidate
+                                                                          .artist!,
+                                                                      maxLines:
+                                                                          1,
+                                                                      overflow:
+                                                                          TextOverflow
+                                                                              .ellipsis,
+                                                                    ),
+                                                              onTap: () =>
+                                                                  Navigator.pop(
+                                                                    pickerContext,
+                                                                    candidate,
+                                                                  ),
+                                                            );
+                                                          },
+                                                        ),
+                                                      ),
+                                                      actions: [
+                                                        TextButton(
+                                                          onPressed: () =>
+                                                              Navigator.pop(
+                                                                pickerContext,
+                                                              ),
+                                                          child: Text(
+                                                            tr('cancel'),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  );
+                                                  if (selected == null) return;
+                                                  setAudioState(() {
+                                                    artworkAudioMediaId =
+                                                        selected.id;
+                                                    artworkAudioPath = null;
+                                                    selectedArtworkAudioPath =
+                                                        null;
+                                                    clearArtworkAudio = false;
+                                                  });
+                                                },
+                                              ),
+                                              OutlinedButton.icon(
+                                                icon: const Icon(
+                                                  Icons.audio_file_outlined,
+                                                ),
+                                                label: Text(
+                                                  tr('choose_audio_file'),
+                                                ),
+                                                onPressed: () async {
+                                                  final path =
+                                                      await VideoImporter()
+                                                          .pickSingleAudioFile();
+                                                  if (path == null) return;
+                                                  setAudioState(() {
+                                                    selectedArtworkAudioPath =
+                                                        path;
+                                                    artworkAudioMediaId = null;
+                                                    artworkAudioPath = null;
+                                                    clearArtworkAudio = false;
+                                                  });
+                                                },
+                                              ),
+                                              if (artworkAudioMediaId != null ||
+                                                  artworkAudioPath != null ||
+                                                  selectedArtworkAudioPath !=
+                                                      null)
+                                                TextButton.icon(
+                                                  icon: const Icon(
+                                                    Icons.clear_rounded,
+                                                  ),
+                                                  label: Text(
+                                                    tr(
+                                                      'audio_source_same_as_video',
+                                                    ),
+                                                  ),
+                                                  onPressed: () => setAudioState(
+                                                    () {
+                                                      artworkAudioMediaId =
+                                                          null;
+                                                      artworkAudioPath = null;
+                                                      selectedArtworkAudioPath =
+                                                          null;
+                                                      clearArtworkAudio = true;
+                                                    },
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(height: 16),
+                                  StatefulBuilder(
+                                    builder: (context, setSyncState) => Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        SwitchListTile.adaptive(
+                                          contentPadding: EdgeInsets.zero,
+                                          title: Text(
+                                            tr('view_sync_positions'),
+                                          ),
+                                          subtitle: Text(
+                                            tr('view_sync_positions_hint'),
+                                          ),
+                                          value: viewSyncEnabled,
+                                          onChanged: (value) => setSyncState(
+                                            () => viewSyncEnabled = value,
+                                          ),
+                                        ),
+                                        if (viewSyncEnabled) ...[
+                                          Container(
+                                            width: double.infinity,
+                                            margin: const EdgeInsets.only(
+                                              bottom: 12,
+                                            ),
+                                            padding: const EdgeInsets.all(12),
+                                            decoration: BoxDecoration(
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .surfaceContainerHighest
+                                                  .withValues(alpha: 0.45),
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                            child: Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                const Icon(
+                                                  Icons.sync_alt_rounded,
+                                                  size: 20,
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Text(
+                                                    tr(
+                                                      'view_sync_positions_steps',
+                                                    ),
+                                                    style: Theme.of(
+                                                      context,
+                                                    ).textTheme.bodySmall,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          TextField(
+                                            controller:
+                                                videoSyncDelayController,
+                                            keyboardType:
+                                                const TextInputType.numberWithOptions(
+                                                  decimal: true,
+                                                  signed: true,
+                                                ),
+                                            decoration: InputDecoration(
+                                              labelText: tr('video_sync_delay'),
+                                              hintText: '+6.00',
+                                              suffixText: tr('seconds_short'),
+                                              helperText: tr(
+                                                'video_sync_delay_hint',
+                                              ),
+                                              border:
+                                                  const OutlineInputBorder(),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 12),
+                                          SizedBox(
+                                            width: double.infinity,
+                                            child: FilledButton.tonalIcon(
+                                              onPressed: () async {
+                                                applyVideoSyncDelayToAnchors();
+                                                await showDialog<void>(
+                                                  context: dialogContext,
+                                                  builder: (_) => SyncPositionEditor(
+                                                    engine: ref.read(
+                                                      engineProvider,
+                                                    ),
+                                                    media: media,
+                                                    videoPosition:
+                                                        videoSyncPositionController,
+                                                    artworkPosition:
+                                                        artworkSyncPositionController,
+                                                    artworkAudioPath:
+                                                        timingPreviewSourcePath(),
+                                                    onPreview: (mode, autoplay) async {
+                                                      final controller =
+                                                          mode ==
+                                                              PlayerViewMode
+                                                                  .media
+                                                          ? videoSyncPositionController
+                                                          : artworkSyncPositionController;
+                                                      final position =
+                                                          _parseSyncPosition(
+                                                            controller.text,
+                                                          ) ??
+                                                          0;
+                                                      final path =
+                                                          mode ==
+                                                              PlayerViewMode
+                                                                  .media
+                                                          ? media.localPath
+                                                          : timingPreviewSourcePath();
+                                                      await startTimingPreview(
+                                                        autoplay: autoplay,
+                                                        sourcePath: path,
+                                                        sourceStartMs: position,
+                                                        showVideo:
+                                                            mode ==
+                                                            PlayerViewMode
+                                                                .media,
+                                                        previewId:
+                                                            '${media.id}_sync_preview',
+                                                      );
+                                                    },
+                                                    tr: tr,
+                                                  ),
+                                                );
+                                                await restoreTimingPreview();
+                                                final videoAnchor =
+                                                    _parseSyncPosition(
+                                                      videoSyncPositionController
+                                                          .text,
+                                                    ) ??
+                                                    0;
+                                                final artworkAnchor =
+                                                    _parseSyncPosition(
+                                                      artworkSyncPositionController
+                                                          .text,
+                                                    ) ??
+                                                    0;
+                                                setSyncState(() {
+                                                  videoSyncDelayController
+                                                          .text =
+                                                      _formatLyricsOffset(
+                                                        videoAnchor -
+                                                            artworkAnchor,
+                                                      );
+                                                });
+                                              },
+                                              icon: const Icon(
+                                                Icons.tune_rounded,
+                                              ),
+                                              label: Text(
+                                                tr('open_sync_position_editor'),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 18),
+                                  StatefulBuilder(
+                                    builder: (context, setDialogState) {
+                                      Widget imageSelector({
+                                        required String label,
+                                        required String? existingPath,
+                                        required String? selectedPath,
+                                        required bool cleared,
+                                        required String? pendingPath,
+                                        required bool pendingClear,
+                                        required IconData icon,
+                                        required ValueChanged<String> onChoose,
+                                        required VoidCallback onClear,
+                                        required VoidCallback onConfirm,
+                                      }) {
+                                        final currentPath = cleared
+                                            ? null
+                                            : (selectedPath ?? existingPath);
+                                        final previewPath = pendingClear
+                                            ? null
+                                            : (pendingPath ?? currentPath);
+                                        final hasPendingChoice =
+                                            pendingClear || pendingPath != null;
+                                        return Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              label,
+                                              style: TextStyle(
+                                                color: subtle,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 8),
+                                            Row(
+                                              children: [
+                                                ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  child: SizedBox(
+                                                    width: 56,
+                                                    height: 56,
+                                                    child: previewPath == null
+                                                        ? ColoredBox(
+                                                            color: const Color(
+                                                              0x22000000,
+                                                            ),
+                                                            child: Icon(icon),
+                                                          )
+                                                        : Image.file(
+                                                            File(previewPath),
+                                                            fit: BoxFit.cover,
+                                                            errorBuilder:
+                                                                (
+                                                                  _,
+                                                                  _,
+                                                                  _,
+                                                                ) => const Icon(
+                                                                  Icons
+                                                                      .broken_image_outlined,
+                                                                ),
+                                                          ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 12),
+                                                OutlinedButton.icon(
+                                                  icon: Icon(icon),
+                                                  label: Text(
+                                                    tr('choose_artwork'),
+                                                  ),
+                                                  onPressed: () async {
+                                                    final result =
+                                                        await FilePicker
+                                                            .platform
+                                                            .pickFiles(
+                                                              type: FileType
+                                                                  .image,
+                                                              allowMultiple:
+                                                                  false,
+                                                              withData: false,
+                                                            );
+                                                    final path = result
+                                                        ?.files
+                                                        .single
+                                                        .path;
+                                                    if (path != null) {
+                                                      setDialogState(
+                                                        () => onChoose(path),
+                                                      );
+                                                    }
+                                                  },
+                                                ),
+                                                if (previewPath != null)
+                                                  IconButton(
+                                                    tooltip: tr(
+                                                      'clear_artwork',
+                                                    ),
+                                                    icon: const Icon(
+                                                      Icons
+                                                          .delete_outline_rounded,
+                                                    ),
+                                                    onPressed: () =>
+                                                        setDialogState(() {
+                                                          onClear();
+                                                        }),
+                                                  ),
+                                              ],
+                                            ),
+                                            if (hasPendingChoice) ...[
+                                              const SizedBox(height: 8),
+                                              FilledButton.icon(
+                                                icon: const Icon(
+                                                  Icons.check_rounded,
+                                                ),
+                                                label: Text(
+                                                  tr('confirm_image_choice'),
+                                                ),
+                                                onPressed: () =>
+                                                    setDialogState(() {
+                                                      onConfirm();
+                                                    }),
+                                              ),
+                                            ],
+                                          ],
+                                        );
+                                      }
+
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          imageSelector(
+                                            label: tr('artwork'),
+                                            existingPath: media.artworkPath,
+                                            selectedPath: selectedArtworkPath,
+                                            cleared: clearArtwork,
+                                            pendingPath: pendingArtworkPath,
+                                            pendingClear: pendingClearArtwork,
+                                            icon: Icons.album_outlined,
+                                            onChoose: (path) {
+                                              pendingArtworkPath = path;
+                                              pendingClearArtwork = false;
+                                            },
+                                            onClear: () {
+                                              pendingArtworkPath = null;
+                                              pendingClearArtwork = true;
+                                            },
+                                            onConfirm: () {
+                                              selectedArtworkPath =
+                                                  pendingArtworkPath;
+                                              clearArtwork =
+                                                  pendingClearArtwork;
+                                              pendingArtworkPath = null;
+                                              pendingClearArtwork = false;
+                                            },
+                                          ),
+                                          const SizedBox(height: 16),
+                                          imageSelector(
+                                            label: tr('thumbnail_label'),
+                                            existingPath: media.thumbnailPath,
+                                            selectedPath: selectedThumbnailPath,
+                                            cleared: clearThumbnail,
+                                            pendingPath: pendingThumbnailPath,
+                                            pendingClear: pendingClearThumbnail,
+                                            icon: Icons.image_outlined,
+                                            onChoose: (path) {
+                                              pendingThumbnailPath = path;
+                                              pendingClearThumbnail = false;
+                                            },
+                                            onClear: () {
+                                              pendingThumbnailPath = null;
+                                              pendingClearThumbnail = true;
+                                            },
+                                            onConfirm: () {
+                                              selectedThumbnailPath =
+                                                  pendingThumbnailPath;
+                                              clearThumbnail =
+                                                  pendingClearThumbnail;
+                                              pendingThumbnailPath = null;
+                                              pendingClearThumbnail = false;
+                                            },
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          OverflowBar(
+                            alignment: MainAxisAlignment.spaceBetween,
+                            overflowAlignment: OverflowBarAlignment.end,
+                            spacing: 8,
+                            overflowSpacing: 4,
+                            children: [
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.redAccent,
+                                ),
+                                icon: const Icon(Icons.delete_outline_rounded),
+                                label: Text(tr('delete_from_library_short')),
+                                onPressed: () async {
+                                  final confirmed = await showDialog<bool>(
+                                    context: dialogContext,
+                                    builder: (confirmContext) => AlertDialog(
+                                      title: Text(tr('delete_from_library')),
+                                      content: Text(
+                                        tr(
+                                          'remove_media_confirm',
+                                        ).replaceAll('{title}', media.title),
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.pop(
+                                            confirmContext,
+                                            false,
+                                          ),
+                                          child: Text(tr('cancel')),
+                                        ),
+                                        FilledButton(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: Colors.redAccent,
+                                          ),
+                                          onPressed: () => Navigator.pop(
+                                            confirmContext,
+                                            true,
+                                          ),
+                                          child: Text(tr('delete')),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (confirmed == true) {
+                                    deleteMediaAfterClose = true;
+                                    if (dialogContext.mounted) {
+                                      await closeDialogRoute(
+                                        dialogContext,
+                                        result: false,
+                                      );
+                                    }
                                   }
-                                }
-                              },
-                            ),
-                            TextButton(
-                              style: TextButton.styleFrom(
-                                foregroundColor: subtle,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
+                                },
                               ),
-                              onPressed: () =>
-                                  requestDialogClose(dialogContext),
-                              child: Text(tr('cancel')),
-                            ),
-                            FilledButton(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: textColor,
-                                foregroundColor: themeCard(dialogContext),
-                                elevation: 0,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 12,
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: subtle,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
                                 ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
+                                onPressed: () =>
+                                    requestDialogClose(dialogContext),
+                                child: Text(tr('cancel')),
                               ),
-                              onPressed: () async {
-                                FocusManager.instance.primaryFocus?.unfocus();
-                                final discText = discController.text.trim();
-                                final disc = int.tryParse(discText);
-                                if (discText.isNotEmpty &&
-                                    (disc == null || disc < 1)) {
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                      content: Text(tr('invalid_disc_number')),
-                                    ),
-                                  );
-                                  return;
-                                }
-                                final text = trackController.text.trim();
-                                final number = int.tryParse(text);
-                                if (text.isNotEmpty &&
-                                    (number == null || number < 1)) {
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                      content: Text(tr('invalid_track_number')),
-                                    ),
-                                  );
-                                  return;
-                                }
-                                final timingIsValid =
-                                    videoLyricsTimingRelativeToArtwork
-                                    ? _parseLyricsOffset(
-                                                artworkLyricsOffsetController
-                                                    .text,
-                                              ) !=
-                                              null &&
-                                          _parseLyricsOffset(
-                                                videoLyricsOffsetFromArtworkController
-                                                    .text,
-                                              ) !=
-                                              null
-                                    : separateLyricsByView ||
-                                          artworkAudioMediaId != null ||
-                                          artworkAudioPath != null ||
-                                          !artworkLyricsOffsetFollowsVideo
-                                    ? _parseLyricsOffset(
-                                                videoLyricsOffsetController
-                                                    .text,
-                                              ) !=
-                                              null &&
-                                          _parseLyricsOffset(
-                                                artworkLyricsOffsetController
-                                                    .text,
-                                              ) !=
-                                              null
-                                    : _parseLyricsOffset(
-                                            lyricsOffsetController.text,
-                                          ) !=
-                                          null;
-                                if (!timingIsValid) {
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        tr('invalid_lyrics_timing'),
-                                      ),
-                                    ),
-                                  );
-                                  return;
-                                }
-                                final audioStartMs = _parseLyricsOffset(
-                                  artworkAudioOffsetController.text,
-                                );
-                                final audioEndText = artworkAudioEndController
-                                    .text
-                                    .trim();
-                                final audioEndMs = audioEndText.isEmpty
-                                    ? null
-                                    : _parseLyricsOffset(audioEndText);
-                                if (audioStartMs == null ||
-                                    (audioEndText.isNotEmpty &&
-                                        (audioEndMs == null ||
-                                            audioEndMs < 0))) {
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        tr('invalid_lyrics_timing'),
-                                      ),
-                                    ),
-                                  );
-                                  return;
-                                }
-                                if (audioEndMs != null &&
-                                    audioEndMs > 0 &&
-                                    audioEndMs <=
-                                        audioStartMs.clamp(0, 1 << 62)) {
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                      content: Text(tr('trim_end_after_start')),
-                                    ),
-                                  );
-                                  return;
-                                }
-                                creatorFieldKey.currentState
-                                    ?.commitPendingInput();
-                                await closeDialogRoute(
-                                  dialogContext,
-                                  result: true,
-                                );
-                              },
-                              child: Text(tr('save')),
-                            ),
-                          ],
-                        ),
-                      ],
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: textColor,
+                                  foregroundColor: themeCard(dialogContext),
+                                  elevation: 0,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 20,
+                                    vertical: 12,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                onPressed: () => saveAndCloseDialog?.call(),
+                                child: Text(tr('save')),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -1199,36 +1239,6 @@ Future<void> showMediaMetadataEditor(
       return;
     }
     if (save != true || !context.mounted) return;
-    final offsetMs = _parseLyricsOffset(lyricsOffsetController.text) ?? 0;
-    final needsSeparateTiming =
-        separateLyricsByView ||
-        videoLyricsTimingRelativeToArtwork ||
-        artworkAudioMediaId != null ||
-        artworkAudioPath != null ||
-        !artworkLyricsOffsetFollowsVideo;
-    final artworkOffsetMs = needsSeparateTiming
-        ? _parseLyricsOffset(artworkLyricsOffsetController.text)
-        : null;
-    final videoOffsetMs = videoLyricsTimingRelativeToArtwork
-        ? artworkOffsetMs == null
-              ? null
-              : artworkOffsetMs +
-                    (_parseLyricsOffset(
-                          videoLyricsOffsetFromArtworkController.text,
-                        ) ??
-                        0)
-        : separateLyricsByView
-        ? _parseLyricsOffset(videoLyricsOffsetController.text)
-        : null;
-    if (needsSeparateTiming &&
-        (artworkOffsetMs == null ||
-            ((separateLyricsByView || videoLyricsTimingRelativeToArtwork) &&
-                videoOffsetMs == null))) {
-      messenger.showSnackBar(
-        SnackBar(content: Text(tr('invalid_lyrics_timing'))),
-      );
-      return;
-    }
     final artworkAudioOffsetMs = _parseLyricsOffset(
       artworkAudioOffsetController.text,
     );
@@ -1253,6 +1263,20 @@ Future<void> showMediaMetadataEditor(
         artworkAudioEndMs <= artworkAudioOffsetMs.clamp(0, 1 << 62)) {
       messenger.showSnackBar(
         SnackBar(content: Text(tr('trim_end_after_start'))),
+      );
+      return;
+    }
+    if (viewSyncEnabled) applyVideoSyncDelayToAnchors();
+    final videoSyncPositionMs = _parseSyncPosition(
+      videoSyncPositionController.text,
+    );
+    final artworkSyncPositionMs = _parseSyncPosition(
+      artworkSyncPositionController.text,
+    );
+    if (viewSyncEnabled &&
+        (videoSyncPositionMs == null || artworkSyncPositionMs == null)) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(tr('invalid_sync_position'))),
       );
       return;
     }
@@ -1330,15 +1354,16 @@ Future<void> showMediaMetadataEditor(
     if (selectedArtworkAudioPath != null) {
       try {
         final support = await getApplicationSupportDirectory();
-        final audioDir = Directory('${support.path}/yureru_audio_sources');
+        final audioDir = Directory(
+          '${support.path}/yureru_audio_sources/${media.id}',
+        );
         await audioDir.create(recursive: true);
-        final extension = selectedArtworkAudioPath!
-            .split('.')
-            .last
-            .toLowerCase();
-        final destination =
-            '${audioDir.path}/${media.id}_${DateTime.now().microsecondsSinceEpoch}.$extension';
-        await File(selectedArtworkAudioPath!).copy(destination);
+        final sourcePath = selectedArtworkAudioPath!;
+        final sourceName = sourcePath.split(Platform.pathSeparator).last;
+        final destination = '${audioDir.path}/$sourceName';
+        if (sourcePath != destination) {
+          await File(sourcePath).copy(destination);
+        }
         artworkAudioPathValue = destination;
       } catch (error) {
         if (context.mounted) {
@@ -1363,18 +1388,26 @@ Future<void> showMediaMetadataEditor(
             artworkPath: artworkPath,
             viewAvailability: viewAvailability,
             thumbnailPath: thumbnailPath,
-            lyricsOffsetMs: offsetMs,
-            separateLyricsByView: separateLyricsByView,
-            videoLyricsOffsetMs: videoOffsetMs,
-            artworkLyricsOffsetMs: artworkOffsetMs,
-            artworkLyricsOffsetFollowsVideo: videoLyricsTimingRelativeToArtwork
-                ? false
-                : artworkLyricsOffsetFollowsVideo,
+            lyricsOffsetMs: media.lyricsOffsetMs,
+            separateLyricsByView: media.separateLyricsByView,
+            videoLyricsOffsetMs: media.videoLyricsOffsetMs,
+            artworkLyricsOffsetMs: media.artworkLyricsOffsetMs,
+            artworkLyricsOffsetFollowsVideo:
+                media.artworkLyricsOffsetFollowsVideo,
             artworkAudioMediaId: artworkAudioMediaId,
             artworkAudioPath: artworkAudioPathValue,
             artworkAudioOffsetMs: artworkAudioOffsetMs,
             artworkAudioEndMs: artworkAudioEndMs ?? 0,
+            viewSyncEnabled: viewSyncEnabled,
+            videoSyncPositionMs: videoSyncPositionMs ?? 0,
+            artworkSyncPositionMs: artworkSyncPositionMs ?? 0,
           );
+      final savedAudio = ref.read(libraryProvider).byId(media.id);
+      if (savedAudio == null ||
+          savedAudio.artworkAudioMediaId != artworkAudioMediaId ||
+          savedAudio.artworkAudioPath != artworkAudioPathValue) {
+        throw StateError('The selected audio source was not saved.');
+      }
     } catch (error) {
       if (context.mounted) {
         messenger.showSnackBar(
@@ -1390,8 +1423,7 @@ Future<void> showMediaMetadataEditor(
     final queue = ref.read(queueProvider);
     // Metadata edits should not restart the current video. Only refresh the
     // playback source when editing the currently displayed jacket/audio view.
-    if (queue.currentId == media.id &&
-        ref.read(playerViewModeProvider) == PlayerViewMode.image) {
+    if (queue.currentId == media.id) {
       try {
         await ref.read(playbackControllerProvider).syncCurrentViewSource();
       } catch (_) {
@@ -1419,6 +1451,9 @@ Future<void> showMediaMetadataEditor(
     artworkLyricsOffsetController.dispose();
     artworkAudioOffsetController.dispose();
     artworkAudioEndController.dispose();
+    videoSyncPositionController.dispose();
+    artworkSyncPositionController.dispose();
+    videoSyncDelayController.dispose();
     videoLyricsOffsetFromArtworkController.dispose();
     allowDialogPop.dispose();
   }
@@ -1460,6 +1495,56 @@ Future<void> _showLyricsEditor(
 
 String _formatLyricsOffset(int milliseconds) =>
     (milliseconds / 1000).toStringAsFixed(2);
+
+String _formatSyncPosition(int milliseconds) {
+  final centiseconds = (milliseconds / 10).round();
+  final totalSeconds = centiseconds ~/ 100;
+  final seconds = totalSeconds % 60;
+  final minutes = totalSeconds ~/ 60;
+  final fraction = centiseconds % 100;
+  final time = '$minutes:${seconds.toString().padLeft(2, '0')}';
+  return fraction == 0 ? time : '$time.${fraction.toString().padLeft(2, '0')}';
+}
+
+int? _parseSyncPosition(String input) {
+  final value = input.trim();
+  if (value.isEmpty) return null;
+  final parts = value.split(':');
+  if (parts.length == 1) {
+    final seconds = double.tryParse(parts.single);
+    if (seconds == null || !seconds.isFinite || seconds < 0) return null;
+    return (seconds * 1000).round();
+  }
+  if (parts.length == 2) {
+    final minutes = int.tryParse(parts[0]);
+    final seconds = double.tryParse(parts[1]);
+    if (minutes == null ||
+        seconds == null ||
+        minutes < 0 ||
+        seconds < 0 ||
+        seconds >= 60) {
+      return null;
+    }
+    return ((minutes * 60 + seconds) * 1000).round();
+  }
+  if (parts.length == 3) {
+    final hours = int.tryParse(parts[0]);
+    final minutes = int.tryParse(parts[1]);
+    final seconds = double.tryParse(parts[2]);
+    if (hours == null ||
+        minutes == null ||
+        seconds == null ||
+        hours < 0 ||
+        minutes < 0 ||
+        minutes >= 60 ||
+        seconds < 0 ||
+        seconds >= 60) {
+      return null;
+    }
+    return ((hours * 3600 + minutes * 60 + seconds) * 1000).round();
+  }
+  return null;
+}
 
 int? _parseLyricsOffset(String input) {
   final value = input.trim();

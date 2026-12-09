@@ -33,7 +33,10 @@ jobs:
       - name: Create DMG
         run: |
           mkdir -p build/dmg_tmp
-          cp -R build/macos/Build/Products/Release/Yureru.app build/dmg_tmp/
+          # Preserve macOS extended attributes, resource forks, and symlinks
+          # inside bundled frameworks (notably Mpv.framework). A plain cp can
+          # produce a DMG whose libmpv aborts while creating its render context.
+          ditto --rsrc --extattr --acl build/macos/Build/Products/Release/Yureru.app build/dmg_tmp/Yureru.app
           ln -s /Applications build/dmg_tmp/Applications
           hdiutil create -volname "Yureru" -srcfolder build/dmg_tmp -ov -format UDZO build/Yureru-macos.dmg
           rm -rf build/dmg_tmp

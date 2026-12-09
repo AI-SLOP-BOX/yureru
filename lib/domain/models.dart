@@ -35,6 +35,11 @@ class MediaItem {
   /// re-selected.
   final String? sourcePath;
 
+  /// SHA-256 of the media file bytes, used to catch identical files that were
+  /// renamed or copied to another location.
+  final String? contentHash;
+  final int? contentSize;
+
   /// User-selected artwork, stored in the app's support directory.
   final String? artworkPath;
 
@@ -88,6 +93,18 @@ class MediaItem {
   /// play through the source end.
   final int artworkAudioEndMs;
 
+  /// Optional pair of source timestamps that describe the same musical moment
+  /// across video and artwork audio. Playback positions are measured from
+  /// these anchors so, for example, video 5:00 can align with artwork 0:00.
+  final bool viewSyncEnabled;
+  final int videoSyncPositionMs;
+  final int artworkSyncPositionMs;
+
+  int playbackAnchorMs({required bool artwork}) {
+    if (!viewSyncEnabled) return artwork ? artworkAudioOffsetMs : 0;
+    return artwork ? artworkSyncPositionMs : videoSyncPositionMs;
+  }
+
   /// User explicitly marked the current item as having no lyrics, hiding the
   /// player lyrics entry until lyrics are added again.
   final bool lyricsButtonHidden;
@@ -110,6 +127,8 @@ class MediaItem {
     this.origin = 'imported',
     this.sourceFolderId,
     this.sourcePath,
+    this.contentHash,
+    this.contentSize,
     this.artworkPath,
     this.viewAvailability = MediaViewAvailability.both,
     this.thumbnailPath,
@@ -127,6 +146,9 @@ class MediaItem {
     this.artworkAudioPath,
     this.artworkAudioOffsetMs = 0,
     this.artworkAudioEndMs = 0,
+    this.viewSyncEnabled = false,
+    this.videoSyncPositionMs = 0,
+    this.artworkSyncPositionMs = 0,
     this.lyricsButtonHidden = false,
   }) : id = id ?? _uuid.v4(),
        createdAt = createdAt ?? DateTime.now(),
@@ -187,9 +209,11 @@ class MediaItem {
         : lyricsOffsetMs;
     if (!artwork) return videoOffset;
     if (artworkLyricsOffsetFollowsVideo) {
-      // Artwork audio is trimmed at its head, so timeline 0 in artwork mode
-      // corresponds to this many milliseconds into the shared video/LRC time.
-      return videoOffset - artworkAudioOffsetMs;
+      // Preserve the legacy trim-based relation unless the user has specified
+      // an explicit pair of positions for video and artwork audio.
+      final sharedMomentOffsetMs =
+          playbackAnchorMs(artwork: false) - playbackAnchorMs(artwork: true);
+      return videoOffset - sharedMomentOffsetMs;
     }
     return artworkLyricsOffsetMs;
   }
@@ -212,6 +236,8 @@ class MediaItem {
     String? origin,
     Object? sourceFolderId = _unchanged,
     Object? sourcePath = _unchanged,
+    Object? contentHash = _unchanged,
+    Object? contentSize = _unchanged,
     Object? artworkPath = _unchanged,
     MediaViewAvailability? viewAvailability,
     Object? thumbnailPath = _unchanged,
@@ -229,6 +255,9 @@ class MediaItem {
     Object? artworkAudioPath = _unchanged,
     int? artworkAudioOffsetMs,
     int? artworkAudioEndMs,
+    bool? viewSyncEnabled,
+    int? videoSyncPositionMs,
+    int? artworkSyncPositionMs,
     bool? lyricsButtonHidden,
   }) => MediaItem(
     id: id,
@@ -262,6 +291,12 @@ class MediaItem {
     sourcePath: identical(sourcePath, _unchanged)
         ? this.sourcePath
         : sourcePath as String?,
+    contentHash: identical(contentHash, _unchanged)
+        ? this.contentHash
+        : contentHash as String?,
+    contentSize: identical(contentSize, _unchanged)
+        ? this.contentSize
+        : contentSize as int?,
     artworkPath: identical(artworkPath, _unchanged)
         ? this.artworkPath
         : artworkPath as String?,
@@ -297,6 +332,9 @@ class MediaItem {
         : artworkAudioPath as String?,
     artworkAudioOffsetMs: artworkAudioOffsetMs ?? this.artworkAudioOffsetMs,
     artworkAudioEndMs: artworkAudioEndMs ?? this.artworkAudioEndMs,
+    viewSyncEnabled: viewSyncEnabled ?? this.viewSyncEnabled,
+    videoSyncPositionMs: videoSyncPositionMs ?? this.videoSyncPositionMs,
+    artworkSyncPositionMs: artworkSyncPositionMs ?? this.artworkSyncPositionMs,
     lyricsButtonHidden: lyricsButtonHidden ?? this.lyricsButtonHidden,
   );
 
@@ -326,6 +364,8 @@ class MediaItem {
     origin: (j['origin'] as String?) ?? 'imported',
     sourceFolderId: j['sourceFolderId'] as String?,
     sourcePath: j['sourcePath'] as String?,
+    contentHash: j['contentHash'] as String?,
+    contentSize: (j['contentSize'] as num?)?.toInt(),
     artworkPath: j['artworkPath'] as String?,
     viewAvailability: MediaViewAvailability.values.firstWhere(
       (value) => value.name == j['viewAvailability'],
@@ -355,6 +395,9 @@ class MediaItem {
     artworkAudioPath: j['artworkAudioPath'] as String?,
     artworkAudioOffsetMs: (j['artworkAudioOffsetMs'] as num?)?.toInt() ?? 0,
     artworkAudioEndMs: (j['artworkAudioEndMs'] as num?)?.toInt() ?? 0,
+    viewSyncEnabled: j['viewSyncEnabled'] as bool? ?? false,
+    videoSyncPositionMs: (j['videoSyncPositionMs'] as num?)?.toInt() ?? 0,
+    artworkSyncPositionMs: (j['artworkSyncPositionMs'] as num?)?.toInt() ?? 0,
     lyricsButtonHidden: j['lyricsButtonHidden'] as bool? ?? false,
   );
 
@@ -376,6 +419,8 @@ class MediaItem {
     'origin': origin,
     'sourceFolderId': sourceFolderId,
     'sourcePath': sourcePath,
+    'contentHash': contentHash,
+    'contentSize': contentSize,
     'artworkPath': artworkPath,
     'viewAvailability': viewAvailability.name,
     'thumbnailPath': thumbnailPath,
@@ -393,6 +438,9 @@ class MediaItem {
     'artworkAudioPath': artworkAudioPath,
     'artworkAudioOffsetMs': artworkAudioOffsetMs,
     'artworkAudioEndMs': artworkAudioEndMs,
+    'viewSyncEnabled': viewSyncEnabled,
+    'videoSyncPositionMs': videoSyncPositionMs,
+    'artworkSyncPositionMs': artworkSyncPositionMs,
     'lyricsButtonHidden': lyricsButtonHidden,
   };
 }

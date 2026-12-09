@@ -46,6 +46,7 @@ class _VideoLyricsOverlayState extends ConsumerState<VideoLyricsOverlay> {
 
   Future<List<LyricLine>> _loadLyrics() async {
     var path = widget.media.lyricsPathForView(artwork: false);
+    if (path?.isEmpty == true) return const [];
     if (path == null || !await File(path).exists()) {
       path = widget.media.localPath.replaceFirst(
         RegExp(r'\.[^./\\]+$'),

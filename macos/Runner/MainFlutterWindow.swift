@@ -4,14 +4,138 @@ import UniformTypeIdentifiers
 import AVFoundation
 import AVKit
 import WebKit
+import desktop_multi_window
+
+private enum DetachedPipWindowPlacement {
+  private static var pipWindowMarker: UInt8 = 0
+  private static var patchedWindowClasses = Set<ObjectIdentifier>()
+
+  static func allowOffscreenPlacement(for window: NSWindow) {
+    objc_setAssociatedObject(
+      window, &pipWindowMarker, NSNumber(value: true), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
+    let windowClass: AnyClass = object_getClass(window) ?? type(of: window)
+    let classID = ObjectIdentifier(windowClass)
+    guard patchedWindowClasses.insert(classID).inserted else { return }
+
+    let selector = NSSelectorFromString("constrainFrameRect:toScreen:")
+    guard let method = class_getInstanceMethod(windowClass, selector) else { return }
+    let originalImplementation = method_getImplementation(method)
+    let typeEncoding = method_getTypeEncoding(method)
+    typealias OriginalConstraint = @convention(c) (
+      AnyObject, Selector, NSRect, NSScreen?
+    ) -> NSRect
+    let originalConstraint = unsafeBitCast(
+      originalImplementation, to: OriginalConstraint.self)
+    let replacement: @convention(block) (NSWindow, NSRect, NSScreen?) -> NSRect = {
+      candidate, proposedFrame, screen in
+      if objc_getAssociatedObject(candidate, &pipWindowMarker) != nil {
+        return proposedFrame
+      }
+      return originalConstraint(candidate, selector, proposedFrame, screen)
+    }
+    let replacementImplementation = imp_implementationWithBlock(replacement)
+    if !class_addMethod(windowClass, selector, replacementImplementation, typeEncoding!) {
+      method_setImplementation(method, replacementImplementation)
+    }
+  }
+}
+
+/// Produces cancellable, keyframe-tolerant frames for the macOS scrub preview.
+/// AVPlayer's exact seeks are too slow for a live drag gesture.
+private final class ScrubPreviewFrameGenerator {
+  private struct Request {
+    let id: Int
+    let path: String
+    let positionMs: Int
+    let completion: ([String: Any]?) -> Void
+  }
+
+  private let queue = DispatchQueue(label: "dev.yureru.scrub-preview")
+  private var requestID = 0
+  private var activeRequest: Request?
+  private var pendingRequest: Request?
+  private var sourcePath: String?
+  private var generator: AVAssetImageGenerator?
+
+  func frame(path: String, positionMs: Int, completion: @escaping ([String: Any]?) -> Void) {
+    queue.async {
+      self.requestID += 1
+      let request = Request(
+        id: self.requestID,
+        path: path,
+        positionMs: positionMs,
+        completion: completion)
+      if self.activeRequest != nil {
+        // Keep only the newest pointer target while AVFoundation decodes.
+        self.pendingRequest = request
+      } else {
+        self.start(request)
+      }
+    }
+  }
+
+  private func start(_ request: Request) {
+    guard FileManager.default.fileExists(atPath: request.path) else {
+      DispatchQueue.main.async { request.completion(nil) }
+      return
+    }
+    if sourcePath != request.path {
+      generator?.cancelAllCGImageGeneration()
+      sourcePath = request.path
+      generator = AVAssetImageGenerator(
+        asset: AVURLAsset(url: URL(fileURLWithPath: request.path)))
+      generator?.appliesPreferredTrackTransform = true
+      generator?.maximumSize = CGSize(width: 960, height: 540)
+      // Allow the nearby keyframe so a live drag does not wait for an exact
+      // decode through a long GOP. The committed seek remains exact on release.
+      let tolerance = CMTime(value: 600, timescale: 600)
+      generator?.requestedTimeToleranceBefore = tolerance
+      generator?.requestedTimeToleranceAfter = tolerance
+    }
+    guard let generator else {
+      DispatchQueue.main.async { request.completion(nil) }
+      return
+    }
+    activeRequest = request
+    let time = CMTime(value: Int64(max(0, request.positionMs)), timescale: 1000)
+    generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: time)]) {
+      _, image, actualTime, result, _ in
+      let data: Data?
+      let actualPositionMs: Int
+      if result == .succeeded, let image {
+        data = NSBitmapImageRep(cgImage: image).representation(
+          using: .jpeg,
+          properties: [.compressionFactor: 0.82])
+        let seconds = CMTimeGetSeconds(actualTime)
+        actualPositionMs = seconds.isFinite ? Int(seconds * 1000) : request.positionMs
+      } else {
+        data = nil
+        actualPositionMs = request.positionMs
+      }
+      self.queue.async {
+        guard self.activeRequest?.id == request.id else { return }
+        let next = self.pendingRequest
+        self.activeRequest = nil
+        self.pendingRequest = nil
+        let response = data.map {
+          ["image": FlutterStandardTypedData(bytes: $0), "positionMs": actualPositionMs] as [String: Any]
+        }
+        DispatchQueue.main.async { request.completion(response) }
+        if let next { self.start(next) }
+      }
+    }
+  }
+}
 
 class MainFlutterWindow: NSWindow {
   private var mediaPickerChannel: FlutterMethodChannel?
   private var defaultMediaPlayerChannel: FlutterMethodChannel?
   private var appExitChannel: FlutterMethodChannel?
   private var nativeMenuChannel: FlutterMethodChannel?
-  private var systemMediaControls: SystemMediaControls?
-  private var nativePictureInPicture: NativeSystemPictureInPicture?
+  private var scrubPreviewChannel: FlutterMethodChannel?
+  private let scrubPreviewFrameGenerator = ScrubPreviewFrameGenerator()
+  private var scopedMediaURLs: [String: URL] = [:]
 
   // Fullscreen player mode still needs to receive keyboard shortcuts.
   override var canBecomeKey: Bool { true }
@@ -36,11 +160,120 @@ class MainFlutterWindow: NSWindow {
     self.center()
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in
+      // The detached PiP window moves partly beyond the display when docked
+      // and leaves only its handle visible. Keep its NSWindow transparent so
+      // no unpainted part appears as a black rectangle.
+      if let childWindow = controller.view.window {
+        childWindow.isOpaque = false
+        childWindow.backgroundColor = .clear
+        childWindow.contentView?.wantsLayer = true
+        childWindow.contentView?.layer?.backgroundColor = NSColor.clear.cgColor
+        // media_kit's native video surface can briefly retain the expanded
+        // PiP bounds while the edge-docked window shrinks. Clip at AppKit's
+        // window boundary so that stale surface cannot remain as a black slab
+        // beside the compact handle.
+        childWindow.contentView?.layer?.masksToBounds = true
+        controller.view.wantsLayer = true
+        controller.view.layer?.masksToBounds = true
+        // Let AppKit move the PiP window on the display's refresh cycle.
+        // Repeated windowManager.setPosition calls from Flutter pointer events
+        // make live video stutter while the window is being dragged.
+        childWindow.isMovableByWindowBackground = true
+        childWindow.isExcludedFromWindowsMenu = true
+        childWindow.collectionBehavior.formUnion([
+          .transient, .ignoresCycle, .fullScreenAuxiliary,
+        ])
+      }
+      let pipPlacementChannel = FlutterMethodChannel(
+        name: "dev.yureru/pip_native_window",
+        binaryMessenger: controller.engine.binaryMessenger)
+      pipPlacementChannel.setMethodCallHandler { call, result in
+        switch call.method {
+        case "allowOffscreenPlacement":
+          guard let childWindow = controller.view.window else {
+            result(false)
+            return
+          }
+          DetachedPipWindowPlacement.allowOffscreenPlacement(for: childWindow)
+          result(true)
+        case "setCollapsedShadow":
+          guard let childWindow = controller.view.window,
+                let arguments = call.arguments as? [String: Any],
+                let collapsed = arguments["collapsed"] as? Bool else {
+            result(false)
+            return
+          }
+          // A shadow around the transparent PiP window remains visible after
+          // its content is docked off-screen, creating the black border around
+          // the gray edge handle. Restore it when the full PiP is expanded.
+          childWindow.hasShadow = !collapsed
+          if collapsed {
+            childWindow.isOpaque = false
+            childWindow.backgroundColor = .clear
+            childWindow.contentView?.wantsLayer = true
+            childWindow.contentView?.layer?.isOpaque = false
+            childWindow.contentView?.layer?.backgroundColor = NSColor.clear.cgColor
+            childWindow.contentView?.layer?.masksToBounds = true
+            controller.view.wantsLayer = true
+            controller.view.layer?.isOpaque = false
+            controller.view.layer?.backgroundColor = NSColor.clear.cgColor
+            controller.view.layer?.masksToBounds = true
+          }
+          result(true)
+        case "setCollapsedWindowSize":
+          guard let childWindow = controller.view.window,
+                let arguments = call.arguments as? [String: Any],
+                let widthValue = arguments["width"] as? NSNumber,
+                let heightValue = arguments["height"] as? NSNumber else {
+            result(false)
+            return
+          }
+          let width = CGFloat(truncating: widthValue)
+          let height = CGFloat(truncating: heightValue)
+          guard
+                width > 0, height > 0 else {
+            result(false)
+            return
+          }
+          // window_manager can be constrained by stale min/max/aspect values
+          // while docking. Set the native frame directly so the window really
+          // becomes the size of the visible handle on either screen edge.
+          childWindow.minSize = NSSize(width: width, height: height)
+          childWindow.maxSize = NSSize(width: width, height: height)
+          var frame = childWindow.frame
+          frame.size = NSSize(width: width, height: height)
+          childWindow.setFrame(frame, display: true)
+          childWindow.contentView?.layer?.setNeedsDisplay()
+          childWindow.displayIfNeeded()
+          result([
+            "width": childWindow.frame.width,
+            "height": childWindow.frame.height,
+            "contentWidth": childWindow.contentView?.frame.width ?? 0,
+            "contentHeight": childWindow.contentView?.frame.height ?? 0,
+          ])
+        case "isPiPDragActive":
+          // Native titlebar/background dragging has no Flutter pointer-up
+          // callback. Keep edge settling deferred while AppKit still has the
+          // mouse button down, even if windowDidMove pauses for a moment.
+          result((NSEvent.pressedMouseButtons & 1) != 0)
+        case "hideApplication":
+          // Closing the detached PiP should reveal the app that was behind
+          // it, not activate Yureru's main window. Hide the app without
+          // terminating it; reopening Yureru from the Dock still works.
+          NSApp.hide(nil)
+          result(true)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+      RegisterGeneratedPlugins(registry: controller)
+    }
 
     registerMediaPicker(flutterViewController)
+    registerScrubPreview(flutterViewController)
     registerDefaultMediaPlayer(flutterViewController)
     registerAppExit(flutterViewController)
-    systemMediaControls = SystemMediaControls(messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
     makeKeyAndOrderFront(nil)
@@ -59,6 +292,26 @@ class MainFlutterWindow: NSWindow {
     appExitChannel = FlutterMethodChannel(
       name: "yureru/app_exit",
       binaryMessenger: flutterViewController.engine.binaryMessenger)
+  }
+
+  private func registerScrubPreview(_ flutterViewController: FlutterViewController) {
+    let channel = FlutterMethodChannel(
+      name: "yureru/scrub_preview",
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    scrubPreviewChannel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "frameAt",
+            let arguments = call.arguments as? [String: Any],
+            let path = arguments["path"] as? String,
+            let positionMs = arguments["positionMs"] as? Int,
+            let self else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self.scrubPreviewFrameGenerator.frame(path: path, positionMs: positionMs) { frame in
+        result(frame)
+      }
+    }
   }
 
   private func registerDefaultMediaPlayer(_ flutterViewController: FlutterViewController) {
@@ -82,17 +335,16 @@ class MainFlutterWindow: NSWindow {
       Task { @MainActor in
         do {
           let appURL = Bundle.main.bundleURL
-          // Setting only public.movie/public.audio does not override a user's
-          // more specific choice (for example public.mpeg-4 -> IINA). Register
-          // every stable media UTI supported by the importer, then verify the
-          // resulting Launch Services handlers before reporting success.
+          // Apply defaults per file format. A broad public.movie/public.audio
+          // association can shadow more specific choices (for example MP4 →
+          // IINA while MP3 → Yureru), so only request the concrete UTIs.
           let extensions = [
             "mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "m2ts",
             "mpg", "mpeg", "flv", "wmv", "3gp", "3g2", "ogv", "vob",
             "divx", "mp3", "opus", "ogg", "oga", "m4a", "aac", "wav",
             "flac", "aiff", "alac", "caf",
           ]
-          var types: [UTType] = [.movie, .video, .audio]
+          var types: [UTType] = []
           for fileExtension in extensions {
             if let type = UTType(filenameExtension: fileExtension),
                !type.identifier.hasPrefix("dyn.") {
@@ -104,26 +356,37 @@ class MainFlutterWindow: NSWindow {
           for type in types where seen.insert(type.identifier).inserted {
             uniqueTypes.append(type)
           }
+          var rejectedTypes: [String] = []
           for type in uniqueTypes {
-            try await NSWorkspace.shared.setDefaultApplication(
-              at: appURL,
-              toOpen: type)
+            do {
+              try await NSWorkspace.shared.setDefaultApplication(
+                at: appURL,
+                toOpen: type)
+            } catch {
+              // macOS may let the user keep the current app for one format.
+              // Continue so that declining MP4, for example, doesn't prevent
+              // them from assigning MP3 to Yureru in the same pass.
+              rejectedTypes.append(type.identifier)
+            }
           }
           try await Task.sleep(nanoseconds: 350_000_000)
-          let unresolved = uniqueTypes.filter { type in
+          let assignedCount = uniqueTypes.filter { type in
             guard let handler = NSWorkspace.shared.urlForApplication(toOpen: type)
-            else { return true }
-            return handler.standardizedFileURL != appURL.standardizedFileURL
-          }
-          guard unresolved.isEmpty else {
-            let names = unresolved.map(\.identifier).joined(separator: ", ")
+            else { return false }
+            return handler.standardizedFileURL == appURL.standardizedFileURL
+          }.count
+          guard assignedCount > 0 else {
+            let names = rejectedTypes.joined(separator: ", ")
             throw NSError(
               domain: "YureruDefaultMediaPlayer",
               code: 1,
               userInfo: [NSLocalizedDescriptionKey:
-                "macOS did not assign Yureru to: \(names)"])
+                "macOS kept the existing apps for all formats. Rejected: \(names)"])
           }
-          result(nil)
+          result([
+            "assigned": assignedCount,
+            "keptExisting": max(0, uniqueTypes.count - assignedCount),
+          ])
         } catch {
           result(FlutterError(
             code: "default_app_rejected",
@@ -152,7 +415,7 @@ class MainFlutterWindow: NSWindow {
       return
     }
     appExitChannel.invokeMethod("prepareForTermination", arguments: nil) { [weak self] _ in
-      self?.systemMediaControls?.clear()
+      self?.releaseScopedMediaAccess()
       completion()
     }
   }
@@ -165,15 +428,18 @@ class MainFlutterWindow: NSWindow {
     let channel = FlutterMethodChannel(
       name: "yureru/media_picker",
       binaryMessenger: flutterViewController.engine.binaryMessenger)
-    nativePictureInPicture = NativeSystemPictureInPicture(
-      messenger: flutterViewController.engine.binaryMessenger,
-      window: self)
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
       case "pickVideos":
         self?.pickVideos(result: result)
       case "pickFolder":
         self?.pickFolder(result: result)
+      case "pickMediaFile":
+        self?.pickMediaFile(result: result)
+      case "pickAudioFile":
+        self?.pickAudioFile(result: result)
+      case "pickSubtitleFile":
+        self?.pickSubtitleFile(result: result)
       case "toggleFullscreen":
         DispatchQueue.main.async {
           (NSApp.keyWindow as? MainFlutterWindow ?? self)?.toggleFullScreen(nil)
@@ -183,6 +449,18 @@ class MainFlutterWindow: NSWindow {
         self?.makeThumbnail(call: call, result: result)
       case "probeDuration":
         self?.probeDuration(call: call, result: result)
+      case "startAccessingMedia":
+        guard let path = call.arguments as? String else {
+          result(false)
+          return
+        }
+        result(self?.startAccessingMedia(path: path) ?? false)
+      case "requestMediaAccess":
+        guard let path = call.arguments as? String else {
+          result(false)
+          return
+        }
+        self?.requestMediaAccess(path: path, result: result)
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -221,6 +499,22 @@ class MainFlutterWindow: NSWindow {
       }
       let finish: (NSApplication.ModalResponse) -> Void = { response in
         if response == .OK, !panel.urls.isEmpty {
+          // Referenced media outlives this picker session. Persist a scoped
+          // bookmark so sandboxed decoders can reopen it after relaunch.
+          for url in panel.urls {
+            do {
+              let bookmark = try url.bookmarkData(
+                options: .withSecurityScope,
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil)
+              UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey(for: url.path))
+              // Keep the panel's temporary access alive for the app's later
+              // playback and thumbnail reads.
+              _ = self.startAccessingMedia(path: url.path)
+            } catch {
+              NSLog("yureru: could not bookmark selected media %@: %@", url.path, error.localizedDescription)
+            }
+          }
           result(panel.urls.map { $0.path })
         } else {
           result(nil)
@@ -250,6 +544,18 @@ class MainFlutterWindow: NSWindow {
       NSApp.activate(ignoringOtherApps: true)
       panel.beginSheetModal(for: self) { response in
         if response == .OK, let url = panel.url {
+          do {
+            let bookmark = try url.bookmarkData(
+              options: .withSecurityScope,
+              includingResourceValuesForKeys: nil,
+              relativeTo: nil)
+            UserDefaults.standard.set(
+              bookmark,
+              forKey: Self.bookmarkKey(for: url.path))
+            _ = self.startAccessingMedia(path: url.path)
+          } catch {
+            NSLog("yureru: could not bookmark selected media folder %@: %@", url.path, error.localizedDescription)
+          }
           result(url.path)
         } else {
           result(nil)
@@ -260,6 +566,135 @@ class MainFlutterWindow: NSWindow {
       present()
     } else {
       DispatchQueue.main.async(execute: present)
+    }
+  }
+
+  private func pickMediaFile(result: @escaping FlutterResult) {
+    let present = {
+      let panel = NSOpenPanel()
+      panel.allowsMultipleSelection = false
+      panel.canChooseDirectories = false
+      panel.canChooseFiles = true
+      panel.showsHiddenFiles = false
+      panel.treatsFilePackagesAsDirectories = false
+      panel.message = "動画・音声ファイルを選択してください"
+      panel.prompt = "選択"
+      var types: [UTType] = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .mpeg2Video, .audio]
+      for ext in ["mkv", "webm", "flv", "wmv", "ts", "m2ts", "3gp", "m4v", "mp3", "opus", "ogg", "oga", "m4a", "aac", "wav", "flac", "aiff", "aif", "alac", "caf"] {
+        if let type = UTType(filenameExtension: ext) { types.append(type) }
+      }
+      panel.allowedContentTypes = types
+      panel.beginSheetModal(for: self) { response in
+        guard response == .OK, let url = panel.url else {
+          result(nil)
+          return
+        }
+        do {
+          let bookmark = try url.bookmarkData(
+            options: .withSecurityScope,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil)
+          UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey(for: url.path))
+          _ = self.startAccessingMedia(path: url.path)
+          result(url.path)
+        } catch {
+          NSLog("yureru: could not bookmark selected media %@: %@", url.path, error.localizedDescription)
+          result(nil)
+        }
+      }
+    }
+    if Thread.isMainThread {
+      present()
+    } else {
+      DispatchQueue.main.async(execute: present)
+    }
+  }
+
+  private func pickAudioFile(result: @escaping FlutterResult) {
+    let present = {
+      let panel = NSOpenPanel()
+      panel.allowsMultipleSelection = false
+      panel.canChooseDirectories = false
+      panel.canChooseFiles = true
+      panel.showsHiddenFiles = false
+      panel.treatsFilePackagesAsDirectories = false
+      panel.message = "ジャケット表示時に使う音声ファイルを選択してください"
+      panel.prompt = "選択"
+      var types: [UTType] = [.audio]
+      for ext in ["mp3", "opus", "ogg", "oga", "m4a", "aac", "wav", "flac", "aiff", "aif", "alac", "caf"] {
+        if let type = UTType(filenameExtension: ext) { types.append(type) }
+      }
+      panel.allowedContentTypes = types
+      panel.beginSheetModal(for: self) { response in
+        guard response == .OK, let url = panel.url else {
+          result(nil)
+          return
+        }
+        do {
+          let bookmark = try url.bookmarkData(
+            options: .withSecurityScope,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil)
+          UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey(for: url.path))
+          _ = self.startAccessingMedia(path: url.path)
+          result(url.path)
+        } catch {
+          NSLog("yureru: could not bookmark selected audio %@: %@", url.path, error.localizedDescription)
+          result(nil)
+        }
+      }
+    }
+    if Thread.isMainThread {
+      present()
+    } else {
+      DispatchQueue.main.async(execute: present)
+    }
+  }
+
+  private func pickSubtitleFile(result: @escaping FlutterResult) {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    panel.canChooseFiles = true
+    panel.treatsFilePackagesAsDirectories = false
+    panel.allowedContentTypes = ["srt", "ass", "ssa"].compactMap {
+      UTType(filenameExtension: $0)
+    }
+    panel.message = "再生する字幕ファイル（SRT / ASS）を選択してください"
+    panel.prompt = "字幕を開く"
+    let complete: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+      guard response == .OK, let selected = panel.url, let self else {
+        result(nil)
+        return
+      }
+      let path = selected.standardizedFileURL.path
+      do {
+        let bookmark = try selected.bookmarkData(
+          options: .withSecurityScope,
+          includingResourceValuesForKeys: nil,
+          relativeTo: nil)
+        UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey(for: path))
+        guard self.startAccessingMedia(path: path) else {
+          result(FlutterError(
+            code: "SUBTITLE_ACCESS",
+            message: "Could not access the selected subtitle file.",
+            details: nil))
+          return
+        }
+        result(path)
+      } catch {
+        result(FlutterError(
+          code: "SUBTITLE_BOOKMARK",
+          message: error.localizedDescription,
+          details: nil))
+      }
+    }
+    if Thread.isMainThread {
+      panel.beginSheetModal(for: self, completionHandler: complete)
+    } else {
+      DispatchQueue.main.async {
+        panel.beginSheetModal(for: self, completionHandler: complete)
+      }
     }
   }
 
@@ -274,6 +709,25 @@ class MainFlutterWindow: NSWindow {
     let maxWidth = (args["maxWidth"] as? NSNumber)?.intValue ?? 320
     DispatchQueue.global(qos: .utility).async {
       do {
+        let source = URL(fileURLWithPath: path)
+        let record = Self.bookmarkRecord(for: path)
+        var stale = false
+        let url = try record.map {
+          try URL(resolvingBookmarkData: $0.data, options: [.withSecurityScope, .withoutUI],
+                  relativeTo: nil, bookmarkDataIsStale: &stale)
+        } ?? source
+        let didStartAccessing = record != nil && url.startAccessingSecurityScopedResource()
+        defer { if didStartAccessing { url.stopAccessingSecurityScopedResource() } }
+        guard record == nil || didStartAccessing else {
+          throw NSError(domain: "yureru", code: -4,
+            userInfo: [NSLocalizedDescriptionKey: "security-scoped access unavailable: \(path)"])
+        }
+        if stale, let record {
+          if let refreshed = try? url.bookmarkData(options: .withSecurityScope,
+              includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(refreshed, forKey: Self.bookmarkKey(for: record.path))
+          }
+        }
         let (data, ms) = try bestThumbnail(path: path, maxWidth: maxWidth)
         result(["jpg": FlutterStandardTypedData(bytes: data), "timeMs": ms])
       } catch let e as NSError {
@@ -284,6 +738,110 @@ class MainFlutterWindow: NSWindow {
     }
   }
 
+  private static func bookmarkKey(for path: String) -> String {
+    "yureru.security-scoped-media.\(URL(fileURLWithPath: path).standardizedFileURL.path)"
+  }
+
+  private static func bookmarkRecord(for path: String) -> (path: String, data: Data)? {
+    var candidate = URL(fileURLWithPath: path).standardizedFileURL
+    while true {
+      if let data = UserDefaults.standard.data(forKey: bookmarkKey(for: candidate.path)) {
+        return (candidate.path, data)
+      }
+      let parent = candidate.deletingLastPathComponent().standardizedFileURL
+      if parent.path == candidate.path { return nil }
+      candidate = parent
+    }
+  }
+
+  private func startAccessingMedia(path: String) -> Bool {
+    let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+    guard let record = Self.bookmarkRecord(for: standardizedPath) else {
+      // App-managed media already lives inside the sandbox and needs no scope.
+      NSLog("yureru: no scoped bookmark for media: %@", standardizedPath)
+      return standardizedPath.hasPrefix(URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path + "/")
+    }
+    if scopedMediaURLs[record.path] != nil {
+      NSLog("yureru: scoped media access already active: %@", standardizedPath)
+      return true
+    }
+    do {
+      var stale = false
+      let url = try URL(
+        resolvingBookmarkData: record.data,
+        options: [.withSecurityScope, .withoutUI],
+        relativeTo: nil,
+        bookmarkDataIsStale: &stale)
+      guard url.startAccessingSecurityScopedResource() else {
+        NSLog("yureru: failed to start scoped media access: %@", standardizedPath)
+        return false
+      }
+      scopedMediaURLs[record.path] = url
+      NSLog("yureru: started scoped media access: %@", standardizedPath)
+      if stale, let refreshed = try? url.bookmarkData(
+        options: .withSecurityScope,
+        includingResourceValuesForKeys: nil,
+        relativeTo: nil) {
+        UserDefaults.standard.set(
+          refreshed,
+          forKey: Self.bookmarkKey(for: record.path))
+      }
+      return true
+    } catch {
+      NSLog("yureru: could not open scoped media bookmark: %@", error.localizedDescription)
+      return false
+    }
+  }
+
+  private func requestMediaAccess(path: String, result: @escaping FlutterResult) {
+    let expectedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = true
+    panel.treatsFilePackagesAsDirectories = false
+    panel.directoryURL = URL(fileURLWithPath: expectedPath).deletingLastPathComponent()
+    panel.nameFieldStringValue = URL(fileURLWithPath: expectedPath).lastPathComponent
+    panel.message = "動画へのアクセスを許可するため、対象動画または動画が入ったフォルダを選択してください"
+    panel.prompt = "アクセスを許可"
+    let complete: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+      guard response == .OK, let selected = panel.url, let self else {
+        result(false)
+        return
+      }
+      let selectedPath = selected.standardizedFileURL.path
+      let selectedFolder = selected.hasDirectoryPath &&
+        expectedPath.hasPrefix(selectedPath.hasSuffix("/") ? selectedPath : selectedPath + "/")
+      guard selectedPath == expectedPath || selectedFolder else {
+        result(false)
+        return
+      }
+      do {
+        let bookmark = try selected.bookmarkData(
+          options: .withSecurityScope,
+          includingResourceValuesForKeys: nil,
+          relativeTo: nil)
+        UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey(for: selectedPath))
+        result(self.startAccessingMedia(path: expectedPath))
+      } catch {
+        NSLog("yureru: could not save requested media bookmark: %@", error.localizedDescription)
+        result(false)
+      }
+    }
+    if Thread.isMainThread {
+      panel.beginSheetModal(for: self, completionHandler: complete)
+    } else {
+      DispatchQueue.main.async { panel.beginSheetModal(for: self, completionHandler: complete) }
+    }
+  }
+
+  private func releaseScopedMediaAccess() {
+    for url in scopedMediaURLs.values {
+      url.stopAccessingSecurityScopedResource()
+    }
+    scopedMediaURLs.removeAll()
+  }
+
   /// Duration probe: metadata only, no decode. Returns milliseconds.
   private func probeDuration(call: FlutterMethodCall, result: @escaping FlutterResult) {
     guard let args = call.arguments as? [String: Any],
@@ -292,6 +850,28 @@ class MainFlutterWindow: NSWindow {
       return
     }
     DispatchQueue.global(qos: .utility).async {
+      let record = Self.bookmarkRecord(for: path)
+      var scopedURL: URL?
+      if let record {
+        var stale = false
+        guard let url = try? URL(
+          resolvingBookmarkData: record.data,
+          options: [.withSecurityScope, .withoutUI],
+          relativeTo: nil,
+          bookmarkDataIsStale: &stale),
+          url.startAccessingSecurityScopedResource() else {
+          result(FlutterError(code: "MEDIA_ACCESS", message: "security-scoped access unavailable", details: path))
+          return
+        }
+        scopedURL = url
+        if stale, let refreshed = try? url.bookmarkData(
+          options: .withSecurityScope,
+          includingResourceValuesForKeys: nil,
+          relativeTo: nil) {
+          UserDefaults.standard.set(refreshed, forKey: Self.bookmarkKey(for: record.path))
+        }
+      }
+      defer { scopedURL?.stopAccessingSecurityScopedResource() }
       let asset = AVAsset(url: URL(fileURLWithPath: path))
       guard asset.tracks(withMediaType: .video).first != nil else {
         result(FlutterError(code: "NO_VIDEO", message: "no video track", details: nil))

@@ -50,22 +50,18 @@ class AmbientRoomGlowCanvas extends ConsumerWidget {
         return IgnorePointer(
           child: Opacity(
             opacity: intensity.clamp(0.0, 1.0).toDouble(),
-            // Blur can spread opaque edge colors into the transparent video
-            // aperture in the source image. Cut the actual player rectangle
-            // back out after filtering so ambient light never washes over the
-            // moving picture itself.
-            child: ClipPath(
-              clipper: _AmbientApertureClipper(aperture),
-              clipBehavior: Clip.antiAlias,
-              child: ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-                child: RawImage(
-                  image: frame,
-                  width: constraints.maxWidth,
-                  height: constraints.maxHeight,
-                  fit: BoxFit.fill,
-                  filterQuality: FilterQuality.medium,
-                ),
+            // This canvas sits below the player. Keep the glow continuous
+            // under it instead of relying on a perfectly aligned transparent
+            // aperture, which can reveal a hard black patch around native
+            // video surfaces during responsive layout transitions.
+            child: ImageFiltered(
+              imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+              child: RawImage(
+                image: frame,
+                width: constraints.maxWidth,
+                height: constraints.maxHeight,
+                fit: BoxFit.fill,
+                filterQuality: FilterQuality.medium,
               ),
             ),
           ),
@@ -73,36 +69,6 @@ class AmbientRoomGlowCanvas extends ConsumerWidget {
       },
     );
   }
-}
-
-class _AmbientApertureClipper extends CustomClipper<Path> {
-  const _AmbientApertureClipper(this.aperture);
-
-  final Rect? aperture;
-
-  @override
-  Path getClip(Size size) {
-    final path = Path()..addRect(Offset.zero & size);
-    final normalized = aperture;
-    if (normalized == null || size.isEmpty) return path;
-
-    // Match the 20 px rounded video card, with a one-pixel safety inset to
-    // prevent anti-aliased filtering from leaving a colored fringe on its edge.
-    final videoRect = Rect.fromLTRB(
-      normalized.left * size.width,
-      normalized.top * size.height,
-      normalized.right * size.width,
-      normalized.bottom * size.height,
-    ).inflate(1);
-    final radius = Radius.circular(21);
-    return path
-      ..fillType = PathFillType.evenOdd
-      ..addRRect(RRect.fromRectAndRadius(videoRect, radius));
-  }
-
-  @override
-  bool shouldReclip(covariant _AmbientApertureClipper oldClipper) =>
-      oldClipper.aperture != aperture;
 }
 
 class AmbientToolbarGlow extends ConsumerWidget {
@@ -129,8 +95,6 @@ class AmbientToolbarGlow extends ConsumerWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // A tight, saturated edge keeps the light visibly attached to the
-            // video. The broad spill adds the sense that it continues outward.
             Opacity(
               opacity: (opacity * intensity * 0.95).clamp(0.0, 0.7).toDouble(),
               child: ImageFiltered(

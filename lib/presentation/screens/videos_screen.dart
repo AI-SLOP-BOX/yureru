@@ -13,14 +13,17 @@ import '../../library/media_order.dart';
 import '../../domain/creator_names.dart';
 import '../../playback/playback_controller.dart';
 import '../i18n.dart';
+import '../selection_range.dart';
 import '../theme.dart';
 import '../widgets/duration_text.dart';
 import '../widgets/app_svg_icon.dart';
+import '../widgets/checked_menu_label.dart';
 import '../widgets/page_header.dart';
 import '../widgets/thumb_image.dart';
 import '../widgets/track_actions.dart';
 import '../widgets/extension_track_actions.dart';
 import '../widgets/unsaved_changes_guard.dart';
+import 'settings_library_screen.dart' show LibraryManagementScreen;
 
 bool _sharesCreator(String? mediaCredit, String selectedCredit) {
   final selectedNames = splitCreatorNames(
@@ -63,6 +66,85 @@ class VideosScreen extends ConsumerStatefulWidget {
 }
 
 class _VideosScreenState extends ConsumerState<VideosScreen> {
+  PopupMenuItem<String> _videosActionItem(
+    String value,
+    String labelKey,
+    String iconAsset, {
+    bool enabled = true,
+  }) => PopupMenuItem(
+    value: value,
+    height: 48,
+    enabled: enabled,
+    child: Row(
+      children: [
+        AppSvgIcon(iconAsset, size: 22, color: themeTextSub(context)),
+        const SizedBox(width: 16),
+        Text(ref.tr(labelKey), style: TextStyle(color: themeTextSub(context))),
+      ],
+    ),
+  );
+
+  Widget _videoListActionsMenu(
+    BuildContext context,
+    WidgetRef ref,
+    List<String> ids,
+  ) => PopupMenuButton<String>(
+    tooltip: ref.tr('menu'),
+    onSelected: (action) {
+      switch (action) {
+        case 'play_next':
+          for (final id in ids.reversed) {
+            ref.read(queueProvider.notifier).playNext(id);
+          }
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(ref.tr('playlist_added_next')),
+                duration: const Duration(seconds: 2),
+              ),
+            );
+        case 'add_to_queue':
+          for (final id in ids) {
+            ref.read(queueProvider.notifier).append(id);
+          }
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(ref.tr('playlist_added_queue')),
+                duration: const Duration(seconds: 2),
+              ),
+            );
+        case 'add_videos':
+          unawaited(LibraryManagementScreen.importVideos(context, ref));
+      }
+    },
+    itemBuilder: (context) => [
+      _videosActionItem(
+        'play_next',
+        'add_next',
+        'play_next',
+        enabled: ids.isNotEmpty,
+      ),
+      _videosActionItem(
+        'add_to_queue',
+        'add_queue',
+        'queue_add',
+        enabled: ids.isNotEmpty,
+      ),
+      _videosActionItem('add_videos', 'add_videos', 'video_add'),
+    ],
+    child: Padding(
+      padding: const EdgeInsets.all(8),
+      child: AppSvgIcon(
+        'more_horizontal',
+        size: 20,
+        color: themeTextSub(context),
+      ),
+    ),
+  );
+
   double _rowExtent(BuildContext context) =>
       72 +
       (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(
@@ -92,6 +174,9 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
   String? _scheduledRequestId;
   bool _selectionMode = false;
   final Set<String> _selectedMediaIds = <String>{};
+  String? _selectionAnchor;
+  List<String> _selectionOrder = const [];
+  bool _selectionReconcileScheduled = false;
 
   @override
   void dispose() {
@@ -110,16 +195,13 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
   void _toggleSelection(String mediaId) {
     setState(() {
       _selectionMode = true;
-      if (!_selectedMediaIds.add(mediaId)) {
-        _selectedMediaIds.remove(mediaId);
-      }
-    });
-  }
-
-  void _selectAllVisible(List<MediaItem> items) {
-    setState(() {
-      _selectionMode = true;
-      _selectedMediaIds.addAll(items.map((media) => media.id));
+      _selectionAnchor = toggleSelectionInRange(
+        selected: _selectedMediaIds,
+        order: _selectionOrder,
+        id: mediaId,
+        anchor: _selectionAnchor,
+        shift: isShiftSelectionPressed,
+      );
     });
   }
 
@@ -127,6 +209,37 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
     setState(() {
       _selectionMode = false;
       _selectedMediaIds.clear();
+      _selectionAnchor = null;
+    });
+  }
+
+  void _handleSelectionEscape() {
+    if (!_selectionMode) return;
+    _leaveSelectionMode();
+  }
+
+  void _reconcileSelectionWithVisibleItems() {
+    if (!_selectionMode ||
+        !_selectedMediaIds.any((id) => !_selectionOrder.contains(id)) ||
+        _selectionReconcileScheduled) {
+      return;
+    }
+    _selectionReconcileScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _selectionReconcileScheduled = false;
+      if (!mounted || !_selectionMode) return;
+      final visibleIds = _selectionOrder.toSet();
+      final hadHiddenSelection = _selectedMediaIds.any(
+        (id) => !visibleIds.contains(id),
+      );
+      if (!hadHiddenSelection) return;
+      setState(() {
+        _selectedMediaIds.removeWhere((id) => !visibleIds.contains(id));
+        if (_selectionAnchor != null &&
+            !visibleIds.contains(_selectionAnchor)) {
+          _selectionAnchor = null;
+        }
+      });
     });
   }
 
@@ -202,6 +315,30 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
         context,
       ).showSnackBar(SnackBar(content: Text(ref.tr('add_to_playlist_failed'))));
     }
+  }
+
+  void _addSelectionToTemporarySpace(BuildContext context, WidgetRef ref) {
+    if (_selectedMediaIds.isEmpty) return;
+    final current = ref.read(temporarySpaceProvider);
+    final additions = _selectedMediaIds;
+    final addedCount = additions.length;
+    ref.read(temporarySpaceProvider.notifier).state = [
+      ...current,
+      ...additions,
+    ];
+    _leaveSelectionMode();
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            ref
+                .tr('added_to_temporary_space_count')
+                .replaceAll('{count}', '$addedCount'),
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
   }
 
   Future<void> _addSelectionToAlbum(BuildContext context, WidgetRef ref) async {
@@ -575,400 +712,471 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
       });
     }
     final ids = [for (final m in items) m.id];
+    _selectionOrder = ids;
+    _reconcileSelectionWithVisibleItems();
     final filtered =
         query.isNotEmpty ||
         creatorFilter != null ||
         favoritesOnly ||
         quickFilter != VideosQuickFilter.all;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 560;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            PageHeader(
-              title: ref.tr('all_videos'),
-              trailing: ref.tracksCount(items.length),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Tooltip(
-                    message: ref.tr('favorites_only'),
-                    child: FilterChip(
-                      selected: favoritesOnly,
-                      showCheckmark: false,
-                      avatar: AppSvgIcon(
-                        favoritesOnly ? 'favorite_filled' : 'favorite',
-                        size: 18,
-                      ),
-                      label: Text(ref.tr('videos_favorites')),
-                      onSelected: (value) =>
-                          ref.read(favoritesOnlyProvider.notifier).state =
-                              value,
-                    ),
-                  ),
-                  PopupMenuButton<VideosQuickFilter>(
-                    tooltip: ref.tr('filter'),
-                    initialValue: quickFilter,
-                    onSelected: (value) =>
-                        ref.read(videosQuickFilterProvider.notifier).state =
-                            value,
-                    itemBuilder: (_) => [
-                      for (final value in VideosQuickFilter.values)
-                        CheckedPopupMenuItem(
-                          value: value,
-                          checked: value == quickFilter,
-                          child: Text(
-                            ref.tr(switch (value) {
-                              VideosQuickFilter.all => 'filter_all',
-                              VideosQuickFilter.withLyrics =>
-                                'filter_with_lyrics',
-                              VideosQuickFilter.withoutLyrics =>
-                                'filter_without_lyrics',
-                              VideosQuickFilter.notPlayed =>
-                                'filter_not_played',
-                            }),
-                          ),
-                        ),
-                    ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: themeBorder(context)),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.filter_list_rounded, size: 18),
-                          const SizedBox(width: 6),
-                          Text(
-                            ref.tr(switch (quickFilter) {
-                              VideosQuickFilter.all => 'filter_all',
-                              VideosQuickFilter.withLyrics =>
-                                'filter_with_lyrics',
-                              VideosQuickFilter.withoutLyrics =>
-                                'filter_without_lyrics',
-                              VideosQuickFilter.notPlayed =>
-                                'filter_not_played',
-                            }),
-                          ),
-                          const SizedBox(width: 4),
-                          const AppSvgIcon('chevron_down', size: 14),
-                        ],
-                      ),
-                    ),
-                  ),
-                  PopupMenuButton<VideosSort>(
-                    tooltip: ref.tr('sort'),
-                    initialValue: sort,
-                    onSelected: (value) =>
-                        ref.read(videosSortProvider.notifier).state = value,
-                    itemBuilder: (_) => [
-                      for (final value in [
-                        VideosSort.recentlyPlayed,
-                        VideosSort.newestFirst,
-                        VideosSort.oldestFirst,
-                        VideosSort.name,
-                        VideosSort.manual,
-                      ])
-                        CheckedPopupMenuItem(
-                          value: value,
-                          checked: value == sort,
-                          child: Text(_sortLabel(value)),
-                        ),
-                    ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: themeBorder(context)),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const AppSvgIcon('sort', size: 18),
-                          const SizedBox(width: 8),
-                          Text(_sortLabel(sort)),
-                          const SizedBox(width: 8),
-                          const AppSvgIcon('chevron_down', size: 14),
-                        ],
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: ref.tr('shuffle'),
-                    icon: const Icon(Icons.shuffle_rounded, size: 20),
-                    onPressed: ids.isEmpty
-                        ? null
-                        : () {
-                            showPlayerView(ref);
-                            ref
-                                .read(queueProvider.notifier)
-                                .start(ids, shuffle: true);
-                            ref.read(playbackControllerProvider).openCurrent();
-                          },
-                  ),
-                  IconButton(
-                    tooltip: ref.tr('play'),
-                    icon: const Icon(Icons.play_arrow_rounded),
-                    onPressed: ids.isEmpty
-                        ? null
-                        : () => _playFromHere(ref, ids, 0),
-                  ),
-                  IconButton(
-                    tooltip: ref.tr(
-                      _selectionMode ? 'select_all' : 'select_multiple',
-                    ),
-                    icon: _selectionMode
-                        ? const Icon(Icons.select_all_rounded)
-                        : AppSvgIcon(
-                            'collection_select',
-                            size: 20,
-                            color: themeTextSub(context),
-                          ),
-                    onPressed: _selectionMode
-                        ? () => _selectAllVisible(items)
-                        : () => setState(() => _selectionMode = true),
-                  ),
-                  if (_selectionMode) ...[
-                    Chip(
-                      label: Text(
-                        ref
-                            .tr('selected_count')
-                            .replaceAll(
-                              '{count}',
-                              '${_selectedMediaIds.length}',
-                            ),
-                      ),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: _selectedMediaIds.isEmpty
-                          ? null
-                          : () => _addSelectionToPlaylist(context, ref),
-                      icon: const Icon(Icons.playlist_add_rounded, size: 18),
-                      label: Text(ref.tr('add_playlist')),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: _selectedMediaIds.isEmpty
-                          ? null
-                          : () => _addSelectionToAlbum(context, ref),
-                      icon: const Icon(Icons.album_outlined, size: 18),
-                      label: Text(ref.tr('add_to_album')),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: _selectedMediaIds.isEmpty
-                          ? null
-                          : () => _editSelectionArtist(context, ref),
-                      icon: const Icon(Icons.person_outline_rounded, size: 18),
-                      label: Text(ref.tr('batch_edit_artist')),
-                    ),
-                    TextButton(
-                      onPressed: _leaveSelectionMode,
-                      child: Text(ref.tr('cancel')),
-                    ),
-                  ],
-                  if (creatorFilter != null)
-                    InputChip(
-                      label: Text(
-                        '${ref.tr('metadata_artist')}: $creatorFilter',
-                      ),
-                      deleteIcon: const AppSvgIcon('close', size: 16),
-                      onDeleted: () =>
-                          ref.read(videoCreatorFilterProvider.notifier).state =
-                              null,
-                    ),
-                  if (query.isNotEmpty)
-                    InputChip(
-                      label: Text(
-                        ref
-                            .tr('videos_search_filter')
-                            .replaceAll(
-                              '{query}',
-                              ref.read(searchQueryProvider).trim(),
-                            ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      deleteIcon: const AppSvgIcon('close', size: 16),
-                      onDeleted: () =>
-                          ref.read(searchQueryProvider.notifier).state = '',
-                    ),
-                  if (filtered)
-                    TextButton(
-                      onPressed: _clearFilters,
-                      child: Text(ref.tr('videos_reset_filters')),
-                    ),
-                ],
+    return SelectionShortcutRegion(
+      onClear: _handleSelectionEscape,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 560;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              PageHeader(
+                title: ref.tr('all_videos'),
+                trailing: ref.tracksCount(items.length),
               ),
-            ),
-            if (sort == VideosSort.manual &&
-                !filtered &&
-                items.isNotEmpty &&
-                !_selectionMode)
               Padding(
-                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-                child: Text(
-                  ref.tr('videos_manual_hint'),
-                  style: TextStyle(fontSize: 12, color: themeTextSub(context)),
-                ),
-              ),
-            // Wide lists keep aligned columns; narrow lists prioritize titles.
-            if (!compact)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 28,
-                  vertical: 8,
-                ),
-                child: Row(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    SizedBox(
-                      width: 32,
-                      child: Text(
-                        '#',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: themeTextSub(context),
+                    Tooltip(
+                      message: ref.tr('favorites_only'),
+                      child: FilterChip(
+                        selected: favoritesOnly,
+                        showCheckmark: false,
+                        avatar: AppSvgIcon(
+                          favoritesOnly ? 'favorite_filled' : 'favorite',
+                          size: 18,
                         ),
+                        label: Text(ref.tr('videos_favorites')),
+                        onSelected: (value) =>
+                            ref.read(favoritesOnlyProvider.notifier).state =
+                                value,
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        ref.tr('title_video'),
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: themeTextSub(context),
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 70,
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: Text(
-                          ref.tr('videos_duration'),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: themeTextSub(context),
+                    PopupMenuButton<VideosQuickFilter>(
+                      tooltip: ref.tr('filter'),
+                      initialValue: quickFilter,
+                      onSelected: (value) =>
+                          ref.read(videosQuickFilterProvider.notifier).state =
+                              value,
+                      itemBuilder: (_) => [
+                        for (final value in VideosQuickFilter.values)
+                          PopupMenuItem(
+                            value: value,
+                            child: CheckedMenuLabel(
+                              checked: value == quickFilter,
+                              child: Text(
+                                ref.tr(switch (value) {
+                                  VideosQuickFilter.all => 'filter_all',
+                                  VideosQuickFilter.withLyrics =>
+                                    'filter_with_lyrics',
+                                  VideosQuickFilter.withoutLyrics =>
+                                    'filter_without_lyrics',
+                                  VideosQuickFilter.notPlayed =>
+                                    'filter_not_played',
+                                }),
+                              ),
+                            ),
                           ),
+                      ],
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
                         ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: sort == VideosSort.manual ? 104 : 48,
-                    ), // reorder and menu space
-                  ],
-                ),
-              ),
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: 24),
-              child: Divider(height: 1, color: themeBorder(context)),
-            ),
-            Expanded(
-              child: items.isEmpty
-                  ? Center(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: themeBorder(context)),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            AppSvgIcon(
-                              filtered ? 'search' : 'video',
-                              size: 36,
-                              color: themeTextSub(context),
-                            ),
-                            const SizedBox(height: 16),
+                            const Icon(Icons.filter_list_rounded, size: 18),
+                            const SizedBox(width: 6),
                             Text(
-                              ref.tr(
-                                query.isNotEmpty || creatorFilter != null
-                                    ? 'not_found'
-                                    : favoritesOnly
-                                    ? 'favorites_empty'
-                                    : 'empty_library',
-                              ),
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                              ),
+                              ref.tr(switch (quickFilter) {
+                                VideosQuickFilter.all => 'filter_all',
+                                VideosQuickFilter.withLyrics =>
+                                  'filter_with_lyrics',
+                                VideosQuickFilter.withoutLyrics =>
+                                  'filter_without_lyrics',
+                                VideosQuickFilter.notPlayed =>
+                                  'filter_not_played',
+                              }),
                             ),
-                            if (filtered) ...[
-                              const SizedBox(height: 8),
-                              Text(
-                                ref.tr('videos_filter_hint'),
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: themeTextSub(context)),
-                              ),
-                              const SizedBox(height: 16),
-                              OutlinedButton(
-                                onPressed: _clearFilters,
-                                child: Text(ref.tr('videos_reset_filters')),
-                              ),
-                            ],
+                            const SizedBox(width: 4),
+                            const AppSvgIcon('chevron_down', size: 14),
                           ],
                         ),
                       ),
-                    )
-                  : sort == VideosSort.manual &&
-                        !favoritesOnly &&
-                        query.isEmpty &&
-                        creatorFilter == null &&
-                        !_selectionMode
-                  ? ReorderableListView.builder(
-                      scrollController: _scrollController,
-                      buildDefaultDragHandles: false,
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-                      itemCount: items.length,
-                      // ignore: deprecated_member_use
-                      onReorder: (oldIndex, newIndex) {
-                        if (newIndex > oldIndex) newIndex--;
-                        ref
-                            .read(libraryProvider.notifier)
-                            .reorderMedia(oldIndex, newIndex);
-                      },
-                      itemBuilder: (context, i) => _buildTrackRow(
-                        context,
-                        ref,
-                        items,
-                        ids,
-                        currentId,
-                        i,
-                        reorderable: true,
-                      ),
-                    )
-                  : ListView.separated(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-                      itemCount: items.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 3),
-                      itemBuilder: (context, i) => _buildTrackRow(
-                        context,
-                        ref,
-                        items,
-                        ids,
-                        currentId,
-                        i,
+                    ),
+                    PopupMenuButton<VideosSort>(
+                      tooltip: ref.tr('sort'),
+                      initialValue: sort,
+                      onSelected: (value) =>
+                          ref.read(videosSortProvider.notifier).state = value,
+                      itemBuilder: (_) => [
+                        for (final value in [
+                          VideosSort.recentlyPlayed,
+                          VideosSort.newestFirst,
+                          VideosSort.oldestFirst,
+                          VideosSort.name,
+                          VideosSort.manual,
+                        ])
+                          PopupMenuItem(
+                            value: value,
+                            child: CheckedMenuLabel(
+                              checked: value == sort,
+                              child: Text(_sortLabel(value)),
+                            ),
+                          ),
+                      ],
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: themeBorder(context)),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const AppSvgIcon('sort', size: 18),
+                            const SizedBox(width: 8),
+                            Text(_sortLabel(sort)),
+                            const SizedBox(width: 8),
+                            const AppSvgIcon('chevron_down', size: 14),
+                          ],
+                        ),
                       ),
                     ),
-            ),
-          ],
-        );
-      },
+                    IconButton(
+                      tooltip: ref.tr('shuffle'),
+                      icon: const Icon(Icons.shuffle_rounded, size: 20),
+                      onPressed: ids.isEmpty
+                          ? null
+                          : () {
+                              showPlayerView(ref);
+                              ref
+                                  .read(queueProvider.notifier)
+                                  .start(ids, shuffle: true);
+                              ref
+                                  .read(playbackControllerProvider)
+                                  .openCurrent();
+                            },
+                    ),
+                    _videoListActionsMenu(context, ref, ids),
+                    IconButton(
+                      tooltip: ref.tr('play'),
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      onPressed: ids.isEmpty
+                          ? null
+                          : () => _playFromHere(ref, ids, 0),
+                    ),
+                    if (!_selectionMode)
+                      IconButton(
+                        tooltip: ref.tr('select_multiple'),
+                        icon: AppSvgIcon(
+                          'collection_select',
+                          size: 20,
+                          color: themeTextSub(context),
+                        ),
+                        onPressed: () => setState(() => _selectionMode = true),
+                      ),
+                    if (_selectionMode) ...[
+                      Tooltip(
+                        message: ref.tr('selection_shortcuts'),
+                        child: Chip(
+                          label: Text(
+                            ref
+                                .tr('selected_count')
+                                .replaceAll(
+                                  '{count}',
+                                  '${_selectedMediaIds.length}',
+                                ),
+                          ),
+                        ),
+                      ),
+                      // Bulk actions share one overflow menu so the toolbar does
+                      // not split into a row of separate commands on narrow
+                      // windows.
+                      PopupMenuButton<String>(
+                        tooltip: ref.tr('menu'),
+                        enabled: _selectedMediaIds.isNotEmpty,
+                        icon: AppSvgIcon(
+                          'more_horizontal',
+                          size: 20,
+                          color: themeTextSub(context),
+                        ),
+                        onSelected: (action) {
+                          switch (action) {
+                            case 'playlist':
+                              unawaited(_addSelectionToPlaylist(context, ref));
+                            case 'space':
+                              _addSelectionToTemporarySpace(context, ref);
+                            case 'album':
+                              unawaited(_addSelectionToAlbum(context, ref));
+                            case 'artist':
+                              unawaited(_editSelectionArtist(context, ref));
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem(
+                            value: 'playlist',
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.playlist_add_rounded,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 12),
+                                Text(ref.tr('add_playlist')),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'space',
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.space_dashboard_outlined,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 12),
+                                Text(ref.tr('add_to_temporary_space')),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'album',
+                            child: Row(
+                              children: [
+                                const Icon(Icons.album_outlined, size: 18),
+                                const SizedBox(width: 12),
+                                Text(ref.tr('add_to_album')),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'artist',
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.person_outline_rounded,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 12),
+                                Text(ref.tr('batch_edit_artist')),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      TextButton(
+                        onPressed: _leaveSelectionMode,
+                        child: Text(ref.tr('browse_finish_selection')),
+                      ),
+                    ],
+                    if (creatorFilter != null)
+                      InputChip(
+                        label: Text(
+                          '${ref.tr('metadata_artist')}: $creatorFilter',
+                        ),
+                        deleteIcon: const AppSvgIcon('close', size: 16),
+                        onDeleted: () =>
+                            ref
+                                    .read(videoCreatorFilterProvider.notifier)
+                                    .state =
+                                null,
+                      ),
+                    if (query.isNotEmpty)
+                      InputChip(
+                        label: Text(
+                          ref
+                              .tr('videos_search_filter')
+                              .replaceAll(
+                                '{query}',
+                                ref.read(searchQueryProvider).trim(),
+                              ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        deleteIcon: const AppSvgIcon('close', size: 16),
+                        onDeleted: () =>
+                            ref.read(searchQueryProvider.notifier).state = '',
+                      ),
+                    if (filtered)
+                      TextButton(
+                        onPressed: _clearFilters,
+                        child: Text(ref.tr('videos_reset_filters')),
+                      ),
+                  ],
+                ),
+              ),
+              if (sort == VideosSort.manual &&
+                  !filtered &&
+                  items.isNotEmpty &&
+                  !_selectionMode)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                  child: Text(
+                    ref.tr('videos_manual_hint'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: themeTextSub(context),
+                    ),
+                  ),
+                ),
+              // Wide lists keep aligned columns; narrow lists prioritize titles.
+              if (!compact)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 28,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 32,
+                        child: Text(
+                          '#',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: themeTextSub(context),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          ref.tr('title_video'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: themeTextSub(context),
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 70,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            ref.tr('videos_duration'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: themeTextSub(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: sort == VideosSort.manual ? 104 : 48,
+                      ), // reorder and menu space
+                    ],
+                  ),
+                ),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: 24),
+                child: Divider(height: 1, color: themeBorder(context)),
+              ),
+              Expanded(
+                child: items.isEmpty
+                    ? Center(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              AppSvgIcon(
+                                filtered ? 'search' : 'video',
+                                size: 36,
+                                color: themeTextSub(context),
+                              ),
+                              const SizedBox(height: 16),
+                              Text(
+                                ref.tr(
+                                  query.isNotEmpty || creatorFilter != null
+                                      ? 'not_found'
+                                      : favoritesOnly
+                                      ? 'favorites_empty'
+                                      : 'empty_library',
+                                ),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (filtered) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  ref.tr('videos_filter_hint'),
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: themeTextSub(context),
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                OutlinedButton(
+                                  onPressed: _clearFilters,
+                                  child: Text(ref.tr('videos_reset_filters')),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      )
+                    : sort == VideosSort.manual &&
+                          !favoritesOnly &&
+                          query.isEmpty &&
+                          creatorFilter == null &&
+                          !_selectionMode
+                    ? ReorderableListView.builder(
+                        scrollController: _scrollController,
+                        buildDefaultDragHandles: false,
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                        itemCount: items.length,
+                        // ignore: deprecated_member_use
+                        onReorder: (oldIndex, newIndex) {
+                          if (newIndex > oldIndex) newIndex--;
+                          ref
+                              .read(libraryProvider.notifier)
+                              .reorderMedia(oldIndex, newIndex);
+                        },
+                        itemBuilder: (context, i) => _buildTrackRow(
+                          context,
+                          ref,
+                          items,
+                          ids,
+                          currentId,
+                          i,
+                          reorderable: true,
+                        ),
+                      )
+                    : ListView.separated(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 3),
+                        itemBuilder: (context, i) => _buildTrackRow(
+                          context,
+                          ref,
+                          items,
+                          ids,
+                          currentId,
+                          i,
+                        ),
+                      ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -993,6 +1201,7 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
         reorderable: reorderable,
         selectionMode: _selectionMode,
         selected: _selectedMediaIds.contains(m.id),
+        selectedMediaIds: _selectedMediaIds.toList(growable: false),
         onToggleSelection: () => _toggleSelection(m.id),
         onPlay: () => _playFromHere(ref, ids, i),
         onPlayNext: () {
@@ -1013,8 +1222,25 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
       media: m,
       child: row,
     );
-    if (!reorderable) return contextualRow;
-    return KeyedSubtree(key: ValueKey('video-${m.id}'), child: contextualRow);
+    final dragIds = _selectionMode && _selectedMediaIds.contains(m.id)
+        ? _selectedMediaIds.toList(growable: false)
+        : [m.id];
+    if (reorderable) {
+      return KeyedSubtree(key: ValueKey('video-${m.id}'), child: contextualRow);
+    }
+    return Draggable<List<String>>(
+      data: dragIds,
+      feedback: Material(
+        color: themeCard(context),
+        borderRadius: BorderRadius.circular(10),
+        elevation: 8,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Text(displayTitle(m.title), maxLines: 1),
+        ),
+      ),
+      child: contextualRow,
+    );
   }
 }
 
@@ -1026,6 +1252,7 @@ class _TrackRow extends ConsumerStatefulWidget {
   final bool highlighted;
   final bool selectionMode;
   final bool selected;
+  final List<String> selectedMediaIds;
   final VoidCallback onPlay;
   final VoidCallback onPlayNext;
   final VoidCallback onAddToPlaylist;
@@ -1039,6 +1266,7 @@ class _TrackRow extends ConsumerStatefulWidget {
     required this.highlighted,
     required this.selectionMode,
     required this.selected,
+    required this.selectedMediaIds,
     required this.onPlay,
     required this.onPlayNext,
     required this.onAddToPlaylist,
@@ -1106,6 +1334,23 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
             ),
           ),
         );
+        final draggableThumbnail = widget.reorderable
+            ? Draggable<List<String>>(
+                data: widget.selectionMode && widget.selected
+                    ? widget.selectedMediaIds
+                    : [widget.media.id],
+                feedback: Material(
+                  color: themeCard(context),
+                  borderRadius: BorderRadius.circular(8),
+                  elevation: 8,
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text(displayTitle(widget.media.title), maxLines: 1),
+                  ),
+                ),
+                child: thumbnail,
+              )
+            : thumbnail;
         return MouseRegion(
           onEnter: (_) => setState(() => _hover = true),
           onExit: (_) => setState(() => _hover = false),
@@ -1119,7 +1364,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
                 ? ref.tr('videos_current_track')
                 : null,
             child: GestureDetector(
-              onTap: widget.selectionMode
+              onTap: widget.selectionMode || isShiftSelectionPressed
                   ? widget.onToggleSelection
                   : widget.onPlay,
               child: AnimatedContainer(
@@ -1197,7 +1442,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
                       ),
                       const SizedBox(width: 12),
                     ],
-                    thumbnail,
+                    draggableThumbnail,
                     const SizedBox(width: 14),
                     // Title & details
                     Expanded(

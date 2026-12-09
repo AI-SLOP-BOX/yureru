@@ -87,12 +87,14 @@ class TrackContextMenuRegion extends StatelessWidget {
     required this.media,
     required this.child,
     this.playlistId,
+    this.playlistEntryIndex,
   });
 
   final WidgetRef ref;
   final MediaItem? media;
   final Widget child;
   final String? playlistId;
+  final int? playlistEntryIndex;
 
   @override
   Widget build(BuildContext context) => GestureDetector(
@@ -123,6 +125,7 @@ class TrackContextMenuRegion extends StatelessWidget {
         currentMedia,
         action,
         playlistId: playlistId,
+        playlistEntryIndex: playlistEntryIndex,
       );
     }
   }
@@ -134,6 +137,7 @@ Future<void> runTrackAction(
   MediaItem media,
   String action, {
   String? playlistId,
+  int? playlistEntryIndex,
 }) async {
   switch (action) {
     case 'play_next':
@@ -211,9 +215,23 @@ Future<void> runTrackAction(
       break;
     case 'remove_from_playlist':
       if (playlistId != null) {
-        await ref
-            .read(libraryProvider.notifier)
-            .removeFromPlaylist(playlistId, media.id);
+        final notifier = ref.read(libraryProvider.notifier);
+        if (playlistEntryIndex != null) {
+          final playlist = ref.read(libraryProvider).playlistById(playlistId);
+          if (playlist != null &&
+              playlistEntryIndex >= 0 &&
+              playlistEntryIndex < playlist.mediaIds.length &&
+              playlist.mediaIds[playlistEntryIndex] == media.id) {
+            await notifier.removePlaylistEntryAt(
+              playlistId,
+              playlistEntryIndex,
+            );
+          } else {
+            await notifier.removeFromPlaylist(playlistId, media.id);
+          }
+        } else {
+          await notifier.removeFromPlaylist(playlistId, media.id);
+        }
       }
       break;
     case 'extension_actions':

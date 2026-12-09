@@ -1,0 +1,322 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:video_player/video_player.dart';
+
+/// Drives a silent, temporary video surface while the main player keeps its
+/// audio clock running. The main engine seeks normally when scrubbing ends.
+class VideoScrubPreviewController extends ChangeNotifier {
+  static const _nativePreviewChannel = MethodChannel('yureru/scrub_preview');
+  VideoPlayerController? _player;
+  Timer? _seekTimer;
+  Timer? _hideTimer;
+  Future<void>? _preparing;
+  String? _source;
+  Duration _position = Duration.zero;
+  Duration? _nativePendingPosition;
+  Duration? _pendingPosition;
+  int _generation = 0;
+  bool _active = false;
+  bool _seeking = false;
+  bool _frameReady = false;
+  bool _nativePrepared = false;
+  Uint8List? _nativeFrame;
+  Duration? _nativeFramePosition;
+  Duration? _nativePreparedAt;
+
+  VideoPlayerController? get player => _player;
+  bool get active => _active;
+  bool get _usesNativeMacPreview => !kIsWeb && Platform.isMacOS;
+  bool get frameReady =>
+      _usesNativeMacPreview ? _nativeFrame != null : _frameReady;
+  Uint8List? get nativeFrame => _nativeFrame;
+
+  bool get _isSupported =>
+      !kIsWeb && (Platform.isMacOS || Platform.isIOS || Platform.isAndroid);
+
+  Future<void> prepare(String source, {Duration? position}) async {
+    if (!_isSupported || source.startsWith('http')) return;
+    if (_usesNativeMacPreview) {
+      final warmPosition = position ?? Duration.zero;
+      if (_source == source &&
+          _nativePrepared &&
+          (_nativePreparedAt == null ||
+              (_nativePreparedAt! - warmPosition).abs() <=
+                  const Duration(seconds: 1))) {
+        return;
+      }
+      if (_source == source && _preparing != null) {
+        await _preparing;
+        if (_nativePreparedAt != null &&
+            (_nativePreparedAt! - warmPosition).abs() <=
+                const Duration(seconds: 1)) {
+          return;
+        }
+      }
+      if (_source != null && _source != source) {
+        _generation++;
+        _nativeFrame = null;
+        _nativeFramePosition = null;
+        _nativePrepared = false;
+      }
+      _source = source;
+      final generation = ++_generation;
+      final preparing = _warmNativeSource(source, warmPosition, generation);
+      _preparing = preparing;
+      await preparing;
+      if (identical(_preparing, preparing)) _preparing = null;
+      return;
+    }
+    if (_source == source && _player?.value.isInitialized == true) return;
+    if (_source == source && _preparing != null) {
+      await _preparing;
+      return;
+    }
+    if (_source != null && _source != source) {
+      _generation++;
+      _nativeFrame = null;
+      _nativeFramePosition = null;
+      _nativePrepared = false;
+      final previous = _player;
+      _player = null;
+      if (previous != null) unawaited(previous.dispose());
+    }
+    _source = source;
+    final generation = ++_generation;
+    final player = VideoPlayerController.file(
+      File(source),
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
+    _player = player;
+    final preparing = _initializePlayer(player, generation);
+    _preparing = preparing;
+    await preparing;
+    if (identical(_preparing, preparing)) _preparing = null;
+  }
+
+  Future<void> _warmNativeSource(
+    String source,
+    Duration position,
+    int generation,
+  ) async {
+    try {
+      final response = await _nativePreviewChannel.invokeMethod<Object?>(
+        'frameAt',
+        {'path': source, 'positionMs': position.inMilliseconds},
+      );
+      if (_generation == generation &&
+          _source == source &&
+          response is Map &&
+          response['image'] is Uint8List) {
+        final framePositionMs =
+            (response['positionMs'] as num?)?.toInt() ??
+            position.inMilliseconds;
+        final framePosition = Duration(milliseconds: framePositionMs);
+        _nativePrepared = true;
+        _nativePreparedAt = framePosition;
+        _nativeFrame = response['image'] as Uint8List;
+        _nativeFramePosition = framePosition;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Dragging can still try to decode frames if prewarming fails.
+    }
+  }
+
+  Future<void> _initializePlayer(
+    VideoPlayerController player,
+    int generation,
+  ) async {
+    try {
+      await player.initialize();
+      if (!_isCurrent(generation, player)) return;
+      await player.setVolume(0);
+      await player.pause();
+      if (!_isCurrent(generation, player)) return;
+      notifyListeners();
+    } catch (_) {
+      if (_isCurrent(generation, player)) {
+        _active = false;
+        _player = null;
+        unawaited(player.dispose());
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> begin(String source, Duration position) async {
+    if (!_isSupported || source.startsWith('http')) return;
+    _hideTimer?.cancel();
+    _active = true;
+    _position = position;
+    _frameReady = false;
+    if (_usesNativeMacPreview &&
+        _nativeFramePosition != null &&
+        (_nativeFramePosition! - position).abs() > const Duration(seconds: 1)) {
+      _nativeFrame = null;
+      _nativeFramePosition = null;
+    }
+    notifyListeners();
+    await prepare(source, position: position);
+    if (_source == source && _usesNativeMacPreview) {
+      _scheduleSeek(_position, immediate: true);
+    } else if (_source == source && _player?.value.isInitialized == true) {
+      _scheduleSeek(_position, immediate: true);
+    }
+  }
+
+  void update(Duration position) {
+    if (!_active) return;
+    _position = position;
+    _scheduleSeek(position);
+  }
+
+  void finish() {
+    if (!_active) return;
+    _scheduleSeek(_position, immediate: true);
+    _hideTimer?.cancel();
+    // The real player has already received the committed seek before finish
+    // is called. Keep the preview only as a short handoff while its first
+    // decoded frame becomes visible; a long hold makes the seek look delayed.
+    _hideTimer = Timer(const Duration(milliseconds: 180), () {
+      _active = false;
+      notifyListeners();
+    });
+  }
+
+  bool _isCurrent(int generation, VideoPlayerController player) =>
+      generation == _generation && identical(_player, player);
+
+  void _scheduleSeek(Duration position, {bool immediate = false}) {
+    if (_usesNativeMacPreview) {
+      _position = position;
+      _nativePendingPosition = position;
+      if (!immediate && (_seekTimer?.isActive ?? false)) return;
+      _seekTimer?.cancel();
+      _seekTimer = Timer(
+        immediate ? Duration.zero : const Duration(milliseconds: 150),
+        () {
+          _seekTimer = null;
+          final target = _nativePendingPosition;
+          _nativePendingPosition = null;
+          if (target != null) unawaited(_requestNativeFrame(target));
+        },
+      );
+      return;
+    }
+    _pendingPosition = position;
+    _seekTimer?.cancel();
+    _seekTimer = Timer(
+      immediate ? Duration.zero : const Duration(milliseconds: 110),
+      _drainSeeks,
+    );
+  }
+
+  Future<void> _requestNativeFrame(Duration position) async {
+    final source = _source;
+    if (!_active || source == null) return;
+    try {
+      final response = await _nativePreviewChannel.invokeMethod<Object?>(
+        'frameAt',
+        {'path': source, 'positionMs': position.inMilliseconds},
+      );
+      if (!_active || source != _source || response is! Map) return;
+      final frame = response['image'];
+      final framePositionMs = (response['positionMs'] as num?)?.toInt();
+      if (frame is! Uint8List || framePositionMs == null) return;
+      if ((_position.inMilliseconds - framePositionMs).abs() > 1200) return;
+      _nativeFrame = frame;
+      _nativeFramePosition = Duration(milliseconds: framePositionMs);
+      notifyListeners();
+    } catch (_) {
+      // Keep the last frame visible if one target cannot be decoded.
+    }
+  }
+
+  Future<void> _drainSeeks() async {
+    if (_seeking) return;
+    final player = _player;
+    final position = _pendingPosition;
+    if (player == null || !player.value.isInitialized || position == null) {
+      return;
+    }
+    _pendingPosition = null;
+    _seeking = true;
+    try {
+      await player.seekTo(position);
+      if (identical(_player, player)) {
+        // Show the first decoded frame even when newer scrub positions are
+        // already queued. Waiting for the queue to become empty hides the
+        // preview for the entire drag gesture.
+        if (_active) _frameReady = true;
+        notifyListeners();
+      }
+    } catch (_) {
+      // A failed preview must not interrupt the real audio/video playback.
+    } finally {
+      _seeking = false;
+      if (_pendingPosition != null) unawaited(_drainSeeks());
+    }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _seekTimer?.cancel();
+    _hideTimer?.cancel();
+    final player = _player;
+    _player = null;
+    if (player != null) unawaited(player.dispose());
+    super.dispose();
+  }
+}
+
+class VideoScrubPreviewSurface extends StatelessWidget {
+  const VideoScrubPreviewSurface({super.key, required this.preview});
+
+  final VideoScrubPreviewController preview;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: preview,
+    builder: (context, _) {
+      final player = preview.player;
+      if (!preview.active ||
+          !preview.frameReady ||
+          (preview._usesNativeMacPreview
+              ? preview.nativeFrame == null
+              : player == null || !player.value.isInitialized)) {
+        return const SizedBox.shrink();
+      }
+      if (preview._usesNativeMacPreview) {
+        return Positioned.fill(
+          child: IgnorePointer(
+            child: Image.memory(
+              preview.nativeFrame!,
+              width: double.infinity,
+              height: double.infinity,
+              fit: BoxFit.contain,
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.low,
+            ),
+          ),
+        );
+      }
+      if (player == null) return const SizedBox.shrink();
+      final ratio = player.value.aspectRatio;
+      return Positioned.fill(
+        child: IgnorePointer(
+          child: Center(
+            child: AspectRatio(
+              aspectRatio: ratio.isFinite && ratio > 0 ? ratio : 16 / 9,
+              child: VideoPlayer(player),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}

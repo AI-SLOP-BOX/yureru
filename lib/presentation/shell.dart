@@ -13,6 +13,8 @@ import '../domain/models.dart';
 import '../platform/system_media_provider.dart';
 import '../platform/keyboard_shortcuts.dart';
 import '../platform/window_utils.dart';
+import '../platform/desktop_pip_window.dart';
+import '../platform/desktop_pip_platform.dart';
 import 'i18n.dart';
 import '../playback/playback_controller.dart';
 import 'nav.dart';
@@ -24,6 +26,7 @@ import 'screens/immersive_player_screen.dart';
 import 'screens/playlist_detail_screen.dart';
 import 'screens/playlists_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/space_screen.dart';
 import 'screens/videos_screen.dart';
 import 'widgets/mini_player.dart';
 import 'widgets/ambient_backdrop.dart';
@@ -36,6 +39,7 @@ import 'widgets/top_bar.dart';
 import 'widgets/desktop_menu_bar.dart';
 import 'widgets/transport_bar.dart';
 import 'widgets/thumb_image.dart';
+import 'widgets/temporary_space_drop_target.dart';
 import 'widgets/yureru_logo.dart';
 import 'widgets/extension_track_actions.dart';
 
@@ -56,18 +60,24 @@ class _AppShellState extends ConsumerState<AppShell>
   static const _firstLaunchCompleteKey = 'yureru_first_launch_complete_v1';
   Nav nav = Nav.library;
   String? detailPlaylistId;
+  bool spaceOpen = false;
   Nav _detailFrom = Nav.library;
 
   /// Resizable side panels (drag the dividers). Center video flexes.
   double _sideW = 248;
   double _queueW = 336;
   bool? _wasWide;
-  bool _desktopSidebarVisible = false;
-  bool _desktopSidebarPinned = false;
+  final ValueNotifier<bool> _desktopSidebarVisible = ValueNotifier(false);
+  final ValueNotifier<bool> _desktopSidebarPinned = ValueNotifier(false);
   bool _desktopSidebarPointerInside = false;
+  bool _desktopSidebarControlHovered = false;
+  double _sidebarEdgeDragDelta = 0;
+  final ValueNotifier<bool> _desktopWindowHovered = ValueNotifier(false);
   bool _desktopQueuePinned = false;
   Timer? _desktopSidebarHideTimer;
   Timer? _desktopQueueHideTimer;
+  Timer? _detachedPipSyncTimer;
+  bool _syncingDetachedPip = false;
   PlaybackController? _playbackController;
   ProviderSubscription<LibraryState>? _thumbnailLibrarySubscription;
   ProviderSubscription<QueueState>? _extensionQueueSubscription;
@@ -87,6 +97,12 @@ class _AppShellState extends ConsumerState<AppShell>
       fireImmediately: true,
     );
     _playbackController = ref.read(playbackControllerProvider);
+    if (supportsDetachedDesktopPip) {
+      _detachedPipSyncTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => unawaited(_syncDetachedPip()),
+      );
+    }
     _lastExtensionPlayingState = _playbackController!.engine.snapshot.isPlaying;
     _extensionQueueSubscription = ref.listenManual<QueueState>(queueProvider, (
       previous,
@@ -179,6 +195,13 @@ class _AppShellState extends ConsumerState<AppShell>
         await preferences.setBool(_firstLaunchCompleteKey, true);
         if (!hasImportedMedia && mounted) {
           setState(() => nav = Nav.settings);
+          if (supportsDetachedDesktopPip) {
+            // The first-run screen needs an obvious way into the library.
+            // Keep the navigation panel open instead of relying on the hidden
+            // edge-hover affordance to reveal it.
+            _desktopSidebarPinned.value = true;
+            _desktopSidebarVisible.value = true;
+          }
         }
       }
       await ref.read(playbackControllerProvider).restoreSession();
@@ -191,6 +214,9 @@ class _AppShellState extends ConsumerState<AppShell>
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       ref.read(playbackControllerProvider).saveCurrentPosition();
+    } else if (state == AppLifecycleState.resumed) {
+      final library = ref.read(libraryProvider);
+      if (library.loaded) _scheduleMissingThumbnails(library.media);
     }
   }
 
@@ -201,6 +227,10 @@ class _AppShellState extends ConsumerState<AppShell>
     _extensionPlaybackSubscription?.cancel();
     _desktopSidebarHideTimer?.cancel();
     _desktopQueueHideTimer?.cancel();
+    _detachedPipSyncTimer?.cancel();
+    _desktopWindowHovered.dispose();
+    _desktopSidebarVisible.dispose();
+    _desktopSidebarPinned.dispose();
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyboardEvent);
     WidgetsBinding.instance.removeObserver(this);
     _playbackController?.saveCurrentPosition();
@@ -335,6 +365,7 @@ class _AppShellState extends ConsumerState<AppShell>
 
   void _browse() {
     _desktopQueueHideTimer?.cancel();
+    spaceOpen = false;
     ref.read(immersiveModeProvider.notifier).state = false;
     ref.read(viewingPlayerProvider.notifier).state = false;
     ref.read(cinemaModeProvider.notifier).state = false;
@@ -346,6 +377,7 @@ class _AppShellState extends ConsumerState<AppShell>
     _browse();
     setState(() {
       _detailFrom = nav;
+      spaceOpen = false;
       detailPlaylistId = id;
     });
   }
@@ -354,6 +386,23 @@ class _AppShellState extends ConsumerState<AppShell>
     _browse();
     setState(() {
       detailPlaylistId = null;
+      nav = _detailFrom;
+    });
+  }
+
+  void _openSpace() {
+    _browse();
+    setState(() {
+      _detailFrom = nav;
+      detailPlaylistId = null;
+      spaceOpen = true;
+    });
+  }
+
+  void _closeSpace() {
+    _browse();
+    setState(() {
+      spaceOpen = false;
       nav = _detailFrom;
     });
   }
@@ -440,6 +489,9 @@ class _AppShellState extends ConsumerState<AppShell>
         onBack: _closeDetail,
       );
     }
+    if (spaceOpen) {
+      return SpaceScreen(onBack: _closeSpace, onOpenPlaylist: _openDetail);
+    }
     switch (nav) {
       case Nav.library:
         return HomeScreen(
@@ -461,24 +513,103 @@ class _AppShellState extends ConsumerState<AppShell>
     // Player OR browse, never stacked: the list below the player is gone,
     // the video gets the whole center pane.
     if (q.hasCurrent && viewing) {
-      final inset = LayoutMetrics.horizontalInset(context);
       final width = MediaQuery.sizeOf(context).width;
       final desktopOverlays = LayoutMetrics.isLargeDesktop(context);
-      final sidebarInset = desktopOverlays && _desktopSidebarVisible
-          ? LayoutMetrics.desktopPane(_sideW, width, min: 200, max: 340) + 8
-          : 0.0;
       final queueInset = desktopOverlays && ref.watch(queueVisibleProvider)
           ? LayoutMetrics.desktopPane(_queueW, width, min: 280, max: 480) + 8
           : 0.0;
-      return Padding(
-        padding: EdgeInsets.fromLTRB(inset, 4, inset, 12),
-        child: PlayerCard(
-          leadingChromeInset: sidebarInset,
-          trailingChromeInset: queueInset,
-        ),
+      return ValueListenableBuilder<bool>(
+        valueListenable: _desktopSidebarVisible,
+        builder: (context, sidebarVisible, _) {
+          final sidebarCollapsed = ref.watch(sidebarCollapsedProvider);
+          final sidebarInset = desktopOverlays && sidebarVisible
+              ? (sidebarCollapsed
+                    ? 76.0
+                    : LayoutMetrics.desktopPane(
+                        _sideW,
+                        width,
+                        min: 200,
+                        max: 340,
+                      ))
+              : 0.0;
+          return PlayerCard(
+            leadingChromeInset: sidebarInset,
+            trailingChromeInset: queueInset,
+          );
+        },
       );
     }
     return _centerPage();
+  }
+
+  Future<void> _syncDetachedPip() async {
+    if (_syncingDetachedPip) return;
+    _syncingDetachedPip = true;
+    try {
+      await _syncDetachedPipOnce();
+    } finally {
+      _syncingDetachedPip = false;
+    }
+  }
+
+  Future<void> _syncDetachedPipOnce() async {
+    final bridge = DesktopPipWindowBridge.instance;
+    if (!bridge.isOpen || !mounted) {
+      return;
+    }
+    final queue = ref.read(queueProvider);
+    final controller = ref.read(playbackControllerProvider);
+    // Queue state changes before the new source finishes loading. During that
+    // gap the engine snapshot still belongs to the previous video; sending it
+    // to PiP would start the next video at the previous video's final time.
+    if (controller.loadedMediaId != queue.currentId) {
+      return;
+    }
+    final media = queue.currentId == null
+        ? null
+        : ref.read(libraryProvider).byId(queue.currentId!);
+    if (media == null) return;
+    final artworkMode =
+        ref.read(playerViewModeProvider) == PlayerViewMode.image;
+    final engine = ref.read(engineProvider);
+    final artworkSource =
+        artworkMode && media.artworkAudioPath?.trim().isNotEmpty == true
+        ? media.artworkAudioPath!
+        : artworkMode && media.artworkAudioMediaId != null
+        ? ref
+                  .read(libraryProvider)
+                  .byId(media.artworkAudioMediaId!)
+                  ?.localPath ??
+              media.localPath
+        : media.localPath;
+    final timelineOffsetMs = media.playbackAnchorMs(artwork: artworkMode);
+    final trimEndMs = artworkMode && media.artworkAudioEndMs > 0
+        ? media.artworkAudioEndMs
+        : null;
+    final videoSize = artworkMode ? null : engine.videoSize;
+    final aspectRatio = artworkMode
+        ? 1.0
+        : engine.videoAspectRatio ??
+              (videoSize == null ? null : videoSize.width / videoSize.height);
+    final positionMs = engine.snapshot.position.inMilliseconds;
+    await bridge.update({
+      'mediaId': media.id,
+      'title': media.title,
+      'uri': artworkSource,
+      'artworkMode': artworkMode,
+      'artworkPath': media.artworkPath ?? media.thumbnailPath,
+      'timelineOffsetMs': timelineOffsetMs,
+      'trimEndMs': trimEndMs,
+      'positionMs': positionMs,
+      'durationMs': engine.snapshot.duration.inMilliseconds,
+      // Detached PiP owns playback intent while open. Re-sending a stale host
+      // snapshot here can undo a pause from the PiP controls on the next tick.
+      'speed': queue.speed,
+      'volume': ref.read(volumeProvider),
+      if (aspectRatio != null) 'aspectRatio': aspectRatio,
+      if (videoSize != null) 'videoWidth': videoSize.width,
+      if (videoSize != null) 'videoHeight': videoSize.height,
+    });
   }
 
   void _toggleQueue() {
@@ -487,6 +618,8 @@ class _AppShellState extends ConsumerState<AppShell>
       _showDesktopQueue();
       return;
     }
+    ref.read(queueLyricsPreferenceProvider.notifier).state =
+        QueueLyricsPreference.queue;
     ref.read(lyricsPanelProvider.notifier).state = false;
     ref.read(queueVisibleProvider.notifier).state = !ref.read(
       queueVisibleProvider,
@@ -495,27 +628,38 @@ class _AppShellState extends ConsumerState<AppShell>
 
   void _showDesktopSidebar() {
     _desktopSidebarHideTimer?.cancel();
-    if (!_desktopSidebarVisible && mounted) {
-      setState(() => _desktopSidebarVisible = true);
+    if (!_desktopSidebarVisible.value && mounted) {
+      _desktopSidebarVisible.value = true;
     }
   }
 
   void _toggleDesktopSidebarPin() {
     _desktopSidebarHideTimer?.cancel();
-    setState(() {
-      _desktopSidebarPinned = !_desktopSidebarPinned;
-      _desktopSidebarVisible = true;
-    });
-    if (!_desktopSidebarPinned && !_desktopSidebarPointerInside) {
-      _scheduleDesktopSidebarHide();
-    }
+    _desktopSidebarPinned.value = !_desktopSidebarPinned.value;
+    // A click explicitly pins the revealed sidebar or releases and closes it.
+    // Do not let the hover state of the button keep it stuck open.
+    _desktopSidebarVisible.value = _desktopSidebarPinned.value;
+  }
+
+  void _onDesktopSidebarControlEnter() {
+    _desktopSidebarControlHovered = true;
+    _showDesktopSidebar();
+  }
+
+  void _onDesktopSidebarControlExit() {
+    _desktopSidebarControlHovered = false;
+    _scheduleDesktopSidebarHide();
   }
 
   void _scheduleDesktopSidebarHide() {
-    if (_desktopSidebarPinned) return;
+    if (_desktopSidebarPinned.value) return;
     _desktopSidebarHideTimer?.cancel();
     _desktopSidebarHideTimer = Timer(const Duration(milliseconds: 420), () {
-      if (mounted) setState(() => _desktopSidebarVisible = false);
+      if (mounted &&
+          !_desktopSidebarPointerInside &&
+          !_desktopSidebarControlHovered) {
+        _desktopSidebarVisible.value = false;
+      }
     });
   }
 
@@ -552,12 +696,11 @@ class _AppShellState extends ConsumerState<AppShell>
     if (_wasWide != null && _wasWide != wide) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        setState(() {
-          _desktopSidebarPinned = false;
-          _desktopSidebarVisible = false;
-          _desktopSidebarPointerInside = false;
-          _desktopQueuePinned = false;
-        });
+        _desktopSidebarPinned.value = false;
+        _desktopSidebarVisible.value = false;
+        _desktopSidebarPointerInside = false;
+        _desktopSidebarControlHovered = false;
+        setState(() => _desktopQueuePinned = false);
         _desktopQueueHideTimer?.cancel();
         ref.read(queueVisibleProvider.notifier).state = false;
       });
@@ -609,11 +752,13 @@ class _AppShellState extends ConsumerState<AppShell>
       });
     });
     final isPictureInPicture = ref.watch(pictureInPictureProvider);
+    final isDetachedDesktopPip =
+        isPictureInPicture && supportsDetachedDesktopPip;
     final immersive = ref.watch(immersiveModeProvider);
     final hasMedia = ref.watch(queueProvider.select((q) => q.hasCurrent));
     return Focus(
       autofocus: true,
-      child: isPictureInPicture
+      child: isPictureInPicture && !isDetachedDesktopPip
           ? const ShellPictureInPictureView()
           : immersive && hasMedia
           ? const ImmersivePlayerScreen()
@@ -625,6 +770,11 @@ class _AppShellState extends ConsumerState<AppShell>
 
   Widget _wide() {
     final viewportWidth = MediaQuery.sizeOf(context).width;
+    final showSpaceQuickAccess =
+        viewportWidth < 1200 ||
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    const sidebarMarkSize = 40.0;
     final sideScale = viewportWidth / 1440;
     final sideWidth = LayoutMetrics.desktopPane(
       _sideW,
@@ -632,6 +782,21 @@ class _AppShellState extends ConsumerState<AppShell>
       min: 200,
       max: 340,
     );
+    // The collapsed rail is always 76px wide, regardless of the saved
+    // expanded-sidebar width. Use its rendered width for every boundary and
+    // inset so the reveal divider does not drift into the page.
+    final sidebarCollapsed = ref.watch(sidebarCollapsedProvider);
+    final sidebarPanelWidth = sidebarCollapsed ? 76.0 : sideWidth;
+    final sidebarFrameWidth = sidebarPanelWidth + 8;
+    // The sidebar spans the full window height so its bottom-anchored Space
+    // panel does not rise when the transport bar appears while browsing.
+    // On Windows/Linux the in-app menu bar sits above it.
+    final sidebarTopInset =
+        kIsWeb ||
+            (defaultTargetPlatform != TargetPlatform.windows &&
+                defaultTargetPlatform != TargetPlatform.linux)
+        ? 0.0
+        : 28.0;
     final queueWidth = LayoutMetrics.desktopPane(
       _queueW,
       viewportWidth,
@@ -641,11 +806,9 @@ class _AppShellState extends ConsumerState<AppShell>
     final hasCurrent = ref.watch(queueProvider.select((q) => q.hasCurrent));
     final showQueue = ref.watch(queueVisibleProvider);
     final viewing = ref.watch(viewingPlayerProvider);
-    final browseSidebarInset =
-        _desktopSidebarVisible && !(viewing && hasCurrent)
-        ? sideWidth + 8
-        : 0.0;
     final playerMode = ref.watch(playerViewModeProvider);
+    final detachedPipActive =
+        supportsDetachedDesktopPip && ref.watch(pictureInPictureProvider);
     final isCinema = hasCurrent && ref.watch(cinemaModeProvider);
     final ambientEnabled = ref.watch(ambientLightProvider);
     final theme = Theme.of(context);
@@ -653,9 +816,10 @@ class _AppShellState extends ConsumerState<AppShell>
         viewing &&
         hasCurrent &&
         ambientEnabled &&
+        !detachedPipActive &&
         !isCinema &&
         playerMode == PlayerViewMode.media;
-
+    final edgeCueColor = themeBorder(context);
     return Scaffold(
       key: const ValueKey('wide-app-shell'),
       // The room-glow canvas is painted immediately behind this Scaffold.
@@ -664,200 +828,376 @@ class _AppShellState extends ConsumerState<AppShell>
       backgroundColor: showAmbient
           ? Colors.transparent
           : theme.scaffoldBackgroundColor,
-      body: Stack(
-        children: [
-          if (showAmbient)
-            const Positioned.fill(child: AmbientRoomGlowCanvas()),
-          ClipRect(
-            child: TweenAnimationBuilder<double>(
-              tween: Tween<double>(begin: 1, end: isCinema ? 0.9 : 1),
-              duration: const Duration(milliseconds: 320),
-              curve: Curves.easeInOutCubic,
-              builder: (context, scale, child) => Transform.scale(
-                scale: scale,
-                alignment: Alignment.center,
-                child: child,
-              ),
-              child: Column(
-                children: [
-                  Expanded(
-                    child: Stack(
-                      clipBehavior: Clip.hardEdge,
-                      children: [
-                        Column(
-                          children: [
-                            DesktopMenuBar(onFind: _openSearch),
-                            TopBar(
-                              onOpenSearch: _openSearch,
-                              onSubmitSearch: _submitSearch,
-                              onOpenFile: hasCurrent ? null : _openMediaFile,
-                              onSaveTemporary: _saveTemporaryCurrent,
-                              showMenuButton: true,
-                              onToggleSidebar: _toggleDesktopSidebarPin,
-                              sidebarPinned: _desktopSidebarPinned,
-                              onToggleQueuePin: viewing && hasCurrent
-                                  ? _toggleDesktopQueuePin
-                                  : null,
-                              queuePinned: _desktopQueuePinned,
-                              ambient: showAmbient,
-                              leadingInset: _desktopSidebarVisible
-                                  ? sideWidth + 8
-                                  : 0,
-                            ),
-                            Expanded(
-                              child: AnimatedPadding(
-                                key: const ValueKey(
-                                  'shell-center-sidebar-inset',
+      body: MouseRegion(
+        opaque: false,
+        onEnter: (_) => _desktopWindowHovered.value = true,
+        onHover: (_) {
+          if (!_desktopWindowHovered.value) {
+            _desktopWindowHovered.value = true;
+          }
+        },
+        onExit: (_) => _desktopWindowHovered.value = false,
+        child: Stack(
+          children: [
+            if (showAmbient)
+              const Positioned.fill(child: AmbientRoomGlowCanvas()),
+            ClipRect(
+              child: TweenAnimationBuilder<double>(
+                tween: Tween<double>(begin: 1, end: isCinema ? 0.9 : 1),
+                duration: const Duration(milliseconds: 320),
+                curve: Curves.easeInOutCubic,
+                builder: (context, scale, child) => Transform.scale(
+                  scale: scale,
+                  alignment: Alignment.center,
+                  child: child,
+                ),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: Stack(
+                        clipBehavior: Clip.hardEdge,
+                        children: [
+                          Column(
+                            children: [
+                              DesktopMenuBar(onFind: _openSearch),
+                              ValueListenableBuilder<bool>(
+                                valueListenable: _desktopSidebarVisible,
+                                builder: (context, sidebarVisible, _) => TopBar(
+                                  onOpenSearch: _openSearch,
+                                  onSubmitSearch: _submitSearch,
+                                  onOpenFile: hasCurrent
+                                      ? null
+                                      : _openMediaFile,
+                                  onSaveTemporary: _saveTemporaryCurrent,
+                                  onOpenSpace:
+                                      showSpaceQuickAccess &&
+                                          (nav == Nav.library ||
+                                              nav == Nav.videos ||
+                                              nav == Nav.playlists) &&
+                                          !spaceOpen &&
+                                          !viewing
+                                      ? _openSpace
+                                      : null,
+                                  showMenuButton: false,
+                                  leadingBrandSpace: 48,
+                                  onToggleQueuePin: viewing && hasCurrent
+                                      ? _toggleDesktopQueuePin
+                                      : null,
+                                  queuePinned: _desktopQueuePinned,
+                                  ambient: showAmbient,
+                                  leadingInset: sidebarVisible
+                                      ? sidebarPanelWidth
+                                      : 0,
                                 ),
+                              ),
+                              Expanded(
+                                child: ValueListenableBuilder<bool>(
+                                  valueListenable: _desktopSidebarVisible,
+                                  child: AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 140),
+                                    switchInCurve: Curves.easeOut,
+                                    switchOutCurve: Curves.easeOut,
+                                    child: KeyedSubtree(
+                                      key: ValueKey(
+                                        'center-${viewing
+                                            ? 'player'
+                                            : spaceOpen
+                                            ? 'space'
+                                            : nav.name}-${detailPlaylistId ?? ''}',
+                                      ),
+                                      child: _center(),
+                                    ),
+                                  ),
+                                  builder: (context, sidebarVisible, child) =>
+                                      AnimatedPadding(
+                                        key: const ValueKey(
+                                          'shell-center-sidebar-inset',
+                                        ),
+                                        duration: const Duration(
+                                          milliseconds: 240,
+                                        ),
+                                        curve: Curves.easeOutCubic,
+                                        padding: EdgeInsets.only(
+                                          left:
+                                              sidebarVisible &&
+                                                  !(viewing && hasCurrent)
+                                              ? sidebarPanelWidth
+                                              : 0,
+                                        ),
+                                        child: child,
+                                      ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (viewing && hasCurrent)
+                            Positioned(
+                              key: const ValueKey('desktop-queue-overlay'),
+                              right: 0,
+                              top: 68,
+                              bottom: 0,
+                              width: queueWidth + 8,
+                              child: AnimatedSlide(
+                                offset: showQueue
+                                    ? Offset.zero
+                                    : const Offset(1, 0),
                                 duration: const Duration(milliseconds: 240),
                                 curve: Curves.easeOutCubic,
-                                padding: EdgeInsets.only(
-                                  left: browseSidebarInset,
-                                ),
-                                child: AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 140),
-                                  switchInCurve: Curves.easeOut,
-                                  switchOutCurve: Curves.easeOut,
-                                  child: KeyedSubtree(
-                                    key: ValueKey(
-                                      'center-${viewing ? 'player' : nav.name}-${detailPlaylistId ?? ''}',
-                                    ),
-                                    child: _center(),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        Positioned(
-                          left: 0,
-                          top: 0,
-                          bottom: 0,
-                          width: 16,
-                          child: MouseRegion(
-                            onEnter: (_) => _showDesktopSidebar(),
-                            child: const SizedBox.expand(),
-                          ),
-                        ),
-                        AnimatedPositioned(
-                          duration: const Duration(milliseconds: 240),
-                          curve: Curves.easeOutCubic,
-                          left: _desktopSidebarVisible ? 0 : -sideWidth - 8,
-                          top: 0,
-                          bottom: 0,
-                          width: sideWidth + 8,
-                          child: MouseRegion(
-                            onEnter: (_) {
-                              _desktopSidebarPointerInside = true;
-                              _desktopSidebarHideTimer?.cancel();
-                            },
-                            onExit: (_) {
-                              _desktopSidebarPointerInside = false;
-                              _scheduleDesktopSidebarHide();
-                            },
-                            child: Material(
-                              color: Colors.transparent,
-                              elevation: 18,
-                              shadowColor: Colors.black54,
-                              child: Row(
-                                children: [
-                                  Sidebar(
-                                    width: sideWidth,
-                                    nav: nav,
-                                    detailPlaylistId: detailPlaylistId,
-                                    viewingPlayer: viewing,
-                                    ambient: showAmbient,
-                                    onNav: _setNav,
-                                    onPlaylist: _openDetail,
-                                    onLogoHome: _goLibrary,
-                                  ),
-                                  ShellHorizontalSplitter(
-                                    tooltip: ref.tr('sidebar_width'),
-                                    ambient: showAmbient,
-                                    onDelta: (dx) => setState(
-                                      () => _sideW =
-                                          ((sideWidth + dx) / sideScale).clamp(
-                                            200.0,
-                                            340.0,
+                                child: MouseRegion(
+                                  onEnter: (_) =>
+                                      _desktopQueueHideTimer?.cancel(),
+                                  onExit: (_) => _scheduleDesktopQueueHide(),
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    elevation: 18,
+                                    shadowColor: Colors.black54,
+                                    child: Row(
+                                      children: [
+                                        ShellHorizontalSplitter(
+                                          tooltip: ref.tr('queue_width'),
+                                          ambient: showAmbient,
+                                          onDelta: (dx) => setState(
+                                            () => _queueW =
+                                                ((queueWidth - dx) / sideScale)
+                                                    .clamp(280.0, 480.0),
                                           ),
+                                        ),
+                                        QueuePanel(
+                                          width: queueWidth,
+                                          ambient: showAmbient,
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (viewing && hasCurrent)
-                          Positioned(
-                            right: 0,
-                            top: 68,
-                            bottom: 0,
-                            width: 16,
-                            child: MouseRegion(
-                              onEnter: (_) => _showDesktopQueue(),
-                              child: const SizedBox.expand(),
-                            ),
-                          ),
-                        if (viewing && hasCurrent)
-                          AnimatedPositioned(
-                            duration: const Duration(milliseconds: 240),
-                            curve: Curves.easeOutCubic,
-                            right: showQueue ? 0 : -queueWidth - 8,
-                            top: 68,
-                            bottom: 0,
-                            width: queueWidth + 8,
-                            child: MouseRegion(
-                              onEnter: (_) => _desktopQueueHideTimer?.cancel(),
-                              onExit: (_) => _scheduleDesktopQueueHide(),
-                              child: Material(
-                                color: Colors.transparent,
-                                elevation: 18,
-                                shadowColor: Colors.black54,
-                                child: Row(
-                                  children: [
-                                    ShellHorizontalSplitter(
-                                      tooltip: ref.tr('queue_width'),
-                                      ambient: showAmbient,
-                                      onDelta: (dx) => setState(
-                                        () => _queueW =
-                                            ((queueWidth - dx) / sideScale)
-                                                .clamp(280.0, 480.0),
-                                      ),
-                                    ),
-                                    QueuePanel(
-                                      width: queueWidth,
-                                      ambient: showAmbient,
-                                    ),
-                                  ],
                                 ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  // Keep core playback controls available while browsing and
-                  // while the full player is open; the immersive view has its
-                  // own integrated transport controls.
-                  if (hasCurrent &&
-                      !(viewing && playerMode == PlayerViewMode.media))
-                    TransportBar(
-                      queueVisible: showQueue,
-                      onToggleQueue: _toggleQueue,
-                      // Keep the full transport row in artwork player view
-                      // too. Its controls stay centered while now-playing,
-                      // volume and speed remain anchored to the sides.
-                      transportOnly: false,
-                      ambient: showAmbient,
-                    ),
-                ],
+                    // Keep core playback controls available while browsing and
+                    // while the full player is open; the immersive view has its
+                    // own integrated transport controls.
+                    if (hasCurrent &&
+                        !(viewing && playerMode == PlayerViewMode.media))
+                      ValueListenableBuilder<bool>(
+                        valueListenable: _desktopSidebarVisible,
+                        child: TransportBar(
+                          queueVisible: showQueue,
+                          onToggleQueue: _toggleQueue,
+                          // Keep the full transport row in artwork player
+                          // view too. Its controls stay centered while
+                          // now-playing, volume and speed remain anchored.
+                          transportOnly: false,
+                          ambient: showAmbient,
+                        ),
+                        builder: (context, sidebarVisible, child) =>
+                            AnimatedPadding(
+                              duration: const Duration(milliseconds: 240),
+                              curve: Curves.easeOutCubic,
+                              padding: EdgeInsets.only(
+                                left: sidebarVisible ? sidebarPanelWidth : 0,
+                              ),
+                              child: child,
+                            ),
+                      ),
+                  ],
+                ),
               ),
             ),
-          ),
-          // Complete full screen cinema mode: occupies the entire window,
-          // hiding sidebar, top bar, queue and transport bar.
-          if (isCinema) const Positioned.fill(child: ShellCinemaFadeIn()),
-        ],
+            ValueListenableBuilder<bool>(
+              valueListenable: _desktopSidebarVisible,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  MouseRegion(
+                    onEnter: (_) {
+                      _desktopSidebarPointerInside = true;
+                      _desktopSidebarHideTimer?.cancel();
+                    },
+                    onExit: (_) {
+                      _desktopSidebarPointerInside = false;
+                      _scheduleDesktopSidebarHide();
+                    },
+                    child: Material(
+                      color: Colors.transparent,
+                      elevation: 18,
+                      shadowColor: Colors.black54,
+                      child: Row(
+                        children: [
+                          Sidebar(
+                            width: sidebarPanelWidth,
+                            nav: nav,
+                            detailPlaylistId: detailPlaylistId,
+                            viewingPlayer: viewing,
+                            ambient: showAmbient,
+                            showBrandHeader: true,
+                            onNav: _setNav,
+                            onPlaylist: _openDetail,
+                            onLogoHome: _goLibrary,
+                            onOpenSpace: _openSpace,
+                          ),
+                          ShellHorizontalSplitter(
+                            tooltip: ref.tr('sidebar_width'),
+                            ambient: showAmbient,
+                            drawDivider: false,
+                            onDelta: (dx) => setState(
+                              () => _sideW = ((sideWidth + dx) / sideScale)
+                                  .clamp(200.0, 340.0),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              builder: (context, sidebarVisible, child) => AnimatedPositioned(
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+                left: sidebarVisible ? 0 : -sidebarFrameWidth,
+                top: sidebarTopInset,
+                bottom: 0,
+                width: sidebarFrameWidth,
+                child: child!,
+              ),
+            ),
+            // Keep the sidebar reveal target on the outer window stack so the
+            // hover line spans the menu, page, and transport bar. The center
+            // stack starts below the menu and was too short to read as an edge.
+            if (!isCinema)
+              Positioned(
+                left: 2,
+                top: 0,
+                bottom: 0,
+                width: 28,
+                child: MouseRegion(
+                  // Opening a dialog over this edge and then closing it can
+                  // synthesize an enter event under a stationary pointer.
+                  // Reveal only after actual pointer motion so returning from
+                  // media/artwork editors does not unexpectedly open it.
+                  onHover: (_) {
+                    _showDesktopSidebar();
+                  },
+                  onExit: (_) {
+                    _scheduleDesktopSidebarHide();
+                  },
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _showDesktopSidebar,
+                    onHorizontalDragStart: (_) => _sidebarEdgeDragDelta = 0,
+                    onHorizontalDragUpdate: (details) {
+                      _sidebarEdgeDragDelta += details.delta.dx;
+                    },
+                    onHorizontalDragEnd: (_) {
+                      final delta = _sidebarEdgeDragDelta;
+                      _sidebarEdgeDragDelta = 0;
+                      if (delta > 36) {
+                        _showDesktopSidebar();
+                      } else if (delta < -36 && !_desktopSidebarPinned.value) {
+                        _desktopSidebarHideTimer?.cancel();
+                        _desktopSidebarVisible.value = false;
+                      }
+                    },
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: _desktopWindowHovered,
+                        builder: (context, hovered, _) => IgnorePointer(
+                          child: AnimatedOpacity(
+                            opacity: hovered ? 1 : 0,
+                            duration: const Duration(milliseconds: 140),
+                            child: Container(
+                              width: 3,
+                              height: double.infinity,
+                              color: edgeCueColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            // Mirror the hover reveal cue on the queue side. Keep the full
+            // height target active only while the player is visible.
+            if (viewing && hasCurrent && !isCinema)
+              Positioned(
+                right: 2,
+                top: 0,
+                bottom: 0,
+                width: 14,
+                child: MouseRegion(
+                  key: const ValueKey('desktop-queue-reveal'),
+                  onEnter: (_) => _showDesktopQueue(),
+                  onExit: (_) => _scheduleDesktopQueueHide(),
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _showDesktopQueue,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: _desktopWindowHovered,
+                        builder: (context, hovered, _) => IgnorePointer(
+                          child: AnimatedOpacity(
+                            opacity: hovered ? 1 : 0,
+                            duration: const Duration(milliseconds: 140),
+                            child: Container(
+                              width: 3,
+                              height: double.infinity,
+                              color: edgeCueColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            // Move the Y control with the sidebar edge: it sits at the left
+            // edge while closed and travels right as the panel is revealed.
+            if (!isCinema)
+              ValueListenableBuilder<bool>(
+                valueListenable: _desktopSidebarVisible,
+                builder: (context, sidebarVisible, _) {
+                  return AnimatedPositioned(
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOutCubic,
+                    left: sidebarVisible ? sidebarFrameWidth + 16 : 16,
+                    top:
+                        (defaultTargetPlatform == TargetPlatform.windows ||
+                            defaultTargetPlatform == TargetPlatform.linux)
+                        ? 40
+                        : 12,
+                    width: 48,
+                    height: 48,
+                    child: MouseRegion(
+                      onHover: (_) => _onDesktopSidebarControlEnter(),
+                      onExit: (_) => _onDesktopSidebarControlExit(),
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: _desktopSidebarPinned,
+                        builder: (context, pinned, _) => YureruMarkButton(
+                          buttonKey: const ValueKey('desktop-sidebar-toggle'),
+                          onPressed: _toggleDesktopSidebarPin,
+                          revealed: sidebarVisible,
+                          active: pinned,
+                          size: sidebarMarkSize,
+                          tooltip: ref.tr(
+                            pinned ? 'unpin_sidebar' : 'pin_sidebar',
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            // Complete full screen cinema mode: occupies the entire window,
+            // hiding sidebar, top bar, queue and transport bar.
+            if (isCinema) const Positioned.fill(child: ShellCinemaFadeIn()),
+          ],
+        ),
       ),
     );
   }
@@ -883,9 +1223,17 @@ class _AppShellState extends ConsumerState<AppShell>
     final viewing = ref.watch(viewingPlayerProvider);
     final showQueue = ref.watch(queueVisibleProvider);
     final isPlayerMode = q.hasCurrent && viewing;
+    final isCinema = q.hasCurrent && ref.watch(cinemaModeProvider);
+    final topBarShowsSpace =
+        !isCinema &&
+        !isPlayerMode &&
+        !spaceOpen &&
+        (nav == Nav.library || nav == Nav.videos || nav == Nav.playlists);
     Widget body;
     if (isPlayerMode) {
       body = const PlayerCard();
+    } else if (spaceOpen) {
+      body = SpaceScreen(onBack: _closeSpace, onOpenPlaylist: _openDetail);
     } else if (detailId != null) {
       body = PlaylistDetailScreen(playlistId: detailId, onBack: _closeDetail);
     } else {
@@ -917,7 +1265,7 @@ class _AppShellState extends ConsumerState<AppShell>
               ),
               child: Row(
                 children: [
-                  const YureruWaveLogo(size: 38),
+                  const YureruMark(size: 40),
                   const SizedBox(width: 12),
                   Text(
                     'Yureru',
@@ -979,6 +1327,19 @@ class _AppShellState extends ConsumerState<AppShell>
               },
               compact: compactDrawer,
             ),
+            if (!topBarShowsSpace)
+              TemporarySpaceDropTarget(
+                child: ShellCompactDrawerItem(
+                  icon: Icons.space_dashboard_outlined,
+                  label: ref.tr('temporary_space'),
+                  selected: spaceOpen && !isPlayerMode,
+                  onTap: () {
+                    Navigator.pop(context);
+                    _openSpace();
+                  },
+                  compact: compactDrawer,
+                ),
+              ),
             Padding(
               padding: EdgeInsets.symmetric(
                 horizontal: 22,
@@ -1034,11 +1395,13 @@ class _AppShellState extends ConsumerState<AppShell>
       ),
     );
 
-    final isCinema = q.hasCurrent && ref.watch(cinemaModeProvider);
     final playerMode = ref.watch(playerViewModeProvider);
+    final detachedPipActive =
+        supportsDetachedDesktopPip && ref.watch(pictureInPictureProvider);
     final showAmbient =
         isPlayerMode &&
         ref.watch(ambientLightProvider) &&
+        !detachedPipActive &&
         !isCinema &&
         playerMode == PlayerViewMode.media;
 
@@ -1051,7 +1414,10 @@ class _AppShellState extends ConsumerState<AppShell>
             backgroundColor: showAmbient
                 ? Colors.transparent
                 : Theme.of(context).scaffoldBackgroundColor,
-            drawer: isCinema || isPlayerMode ? null : drawer,
+            // Keep the navigation drawer available from the left-edge swipe
+            // while the player is open too. Cinema mode remains gesture-free.
+            drawer: isCinema ? null : drawer,
+            drawerEnableOpenDragGesture: !isCinema,
             body: Column(
               children: [
                 if (!isCinema && !isPlayerMode)
@@ -1064,6 +1430,13 @@ class _AppShellState extends ConsumerState<AppShell>
                       onSubmitSearch: _submitSearch,
                       onOpenFile: q.hasCurrent ? null : _openMediaFile,
                       onSaveTemporary: _saveTemporaryCurrent,
+                      onOpenSpace:
+                          (nav == Nav.library ||
+                                  nav == Nav.videos ||
+                                  nav == Nav.playlists) &&
+                              !spaceOpen
+                          ? _openSpace
+                          : null,
                     ),
                   ),
                 Expanded(

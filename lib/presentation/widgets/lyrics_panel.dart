@@ -37,6 +37,7 @@ class LyricsPanel extends ConsumerStatefulWidget {
     this.immersive = false,
     this.viewMode = PlayerViewMode.media,
     this.onEditingChanged,
+    this.onLyricsUnavailable,
   });
 
   final PlaybackEngine engine;
@@ -44,6 +45,7 @@ class LyricsPanel extends ConsumerStatefulWidget {
   final bool immersive;
   final PlayerViewMode viewMode;
   final ValueChanged<bool>? onEditingChanged;
+  final VoidCallback? onLyricsUnavailable;
 
   @override
   ConsumerState<LyricsPanel> createState() => _LyricsPanelState();
@@ -60,6 +62,15 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
   List<String> _translationLines = const [];
   bool _showTranslation = false;
   bool _editorRequestScheduled = false;
+  bool _unavailableReported = false;
+
+  void _reportLyricsUnavailable() {
+    if (_unavailableReported || _editing) return;
+    _unavailableReported = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onLyricsUnavailable?.call();
+    });
+  }
 
   @override
   void initState() {
@@ -79,12 +90,14 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
     }
     if (oldWidget.media.id != widget.media.id) {
       _lastActive = -2;
+      _unavailableReported = false;
       _editing = false;
       _editorRequestScheduled = false;
       _editorViewMode = null;
       _source = _loadSource();
     } else if (oldWidget.viewMode != widget.viewMode) {
       _lastActive = -2;
+      _unavailableReported = false;
       // Keep an active editor bound to the view it started editing. Switching
       // the player view must not discard the in-progress lyrics draft.
       if (!_editing) _source = _loadSource();
@@ -136,6 +149,9 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
     var path = widget.media.lyricsPathForView(
       artwork: widget.viewMode == PlayerViewMode.image,
     );
+    // An empty path is an explicit "no lyrics" override. It suppresses
+    // embedded tags and adjacent .lrc/.txt discovery after clearing an editor.
+    if (path?.isEmpty == true) return _LyricsSource(embedded: '');
     if (path != null && !await File(path).exists()) path = null;
     if (path == null) {
       final sibling = widget.media.localPath.replaceFirst(
@@ -210,7 +226,7 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
     widget.onEditingChanged?.call(true);
   }
 
-  Future<void> _saveEditedLyrics(String path) async {
+  Future<void> _saveEditedLyrics(String? path) async {
     await ref
         .read(libraryProvider.notifier)
         .updateMediaLyricsForView(
@@ -242,6 +258,7 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
     initialSynchronized: _editorSynchronized,
     viewMode: _editorViewMode ?? widget.viewMode,
     inline: true,
+    immersive: widget.immersive,
     onCancel: () {
       setState(() {
         _editing = false;
@@ -270,8 +287,8 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
   }
 
   double get _lineHeight {
-    if (widget.immersive) return 100;
-    return MediaQuery.sizeOf(context).width < 600 ? 88 : 76;
+    if (widget.immersive) return 112;
+    return MediaQuery.sizeOf(context).width < 600 ? 96 : 84;
   }
 
   void _scrollTo(int active) {
@@ -406,6 +423,7 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
                     }
                     if (source.path == null &&
                         source.embedded?.trim().isNotEmpty != true) {
+                      _reportLyricsUnavailable();
                       return _emptyLyrics(
                         context,
                         ref.tr('lyrics_not_found'),
@@ -462,13 +480,16 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
                                   style: TextStyle(
                                     color: textPrimary,
                                     fontSize: widget.immersive
-                                        ? 30
-                                        : (phoneLayout ? 20 : 16),
+                                        ? 34
+                                        : (phoneLayout ? 22 : 18),
                                     height: 1.6,
                                   ),
                                 ),
                               ),
                             );
+                          }
+                          if (!lyricsSnapshot.hasError) {
+                            _reportLyricsUnavailable();
                           }
                           return _emptyLyrics(
                             context,
@@ -516,8 +537,8 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
                                               alpha: 0.7,
                                             ),
                                             fontSize: widget.immersive
-                                                ? 26
-                                                : (phoneLayout ? 20 : 16),
+                                                ? 28
+                                                : (phoneLayout ? 22 : 18),
                                             height: 1.6,
                                           ),
                                         ),
@@ -559,10 +580,10 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
                                                         : 0.42,
                                                   ),
                                             fontSize: widget.immersive
-                                                ? (isActive ? 30 : 26)
+                                                ? (isActive ? 36 : 28)
                                                 : phoneLayout
-                                                ? (isActive ? 22 : 18)
-                                                : (isActive ? 18 : 15),
+                                                ? (isActive ? 26 : 19)
+                                                : (isActive ? 22 : 16),
                                             fontWeight: isActive
                                                 ? FontWeight.w700
                                                 : FontWeight.w500,
@@ -599,65 +620,79 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
     BuildContext context,
     String message, {
     bool allowHide = false,
-  }) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.lyrics_outlined, size: 34, color: themeTextSub(context)),
-          const SizedBox(height: 10),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: themeTextSub(context), fontSize: 13),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 8,
-            children: [
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  foregroundColor: widget.immersive
-                      ? Colors.white70
-                      : themeTextPrimary(context),
-                  backgroundColor: widget.immersive
-                      ? Colors.white.withValues(alpha: 0.08)
-                      : Colors.transparent,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 9,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    side: BorderSide(
-                      color: widget.immersive
-                          ? Colors.white.withValues(alpha: 0.12)
-                          : themeBorder(context),
+  }) => LayoutBuilder(
+    builder: (context, constraints) {
+      final minHeight = constraints.maxHeight.isFinite
+          ? (constraints.maxHeight - 40).clamp(0.0, double.infinity)
+          : 0.0;
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: minHeight),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.lyrics_outlined,
+                  size: 34,
+                  color: themeTextSub(context),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: themeTextSub(context), fontSize: 13),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  children: [
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: widget.immersive
+                            ? Colors.white70
+                            : themeTextPrimary(context),
+                        backgroundColor: widget.immersive
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : Colors.transparent,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          side: BorderSide(
+                            color: widget.immersive
+                                ? Colors.white.withValues(alpha: 0.12)
+                                : themeBorder(context),
+                          ),
+                        ),
+                      ),
+                      onPressed: _chooseLyrics,
+                      icon: const Icon(Icons.file_open_rounded, size: 18),
+                      label: Text(ref.tr('add_lrc')),
                     ),
-                  ),
+                    TextButton.icon(
+                      onPressed: _editLyrics,
+                      icon: const Icon(Icons.edit_note_rounded, size: 18),
+                      label: Text(ref.tr('lyrics_editor_create')),
+                    ),
+                    if (allowHide)
+                      TextButton.icon(
+                        onPressed: _markNoLyrics,
+                        icon: const Icon(Icons.hide_source_outlined, size: 18),
+                        label: Text(ref.tr('lyrics_mark_missing')),
+                      ),
+                  ],
                 ),
-                onPressed: _chooseLyrics,
-                icon: const Icon(Icons.file_open_rounded, size: 18),
-                label: Text(ref.tr('add_lrc')),
-              ),
-              TextButton.icon(
-                onPressed: _editLyrics,
-                icon: const Icon(Icons.edit_note_rounded, size: 18),
-                label: Text(ref.tr('lyrics_editor_create')),
-              ),
-              if (allowHide)
-                TextButton.icon(
-                  onPressed: _markNoLyrics,
-                  icon: const Icon(Icons.hide_source_outlined, size: 18),
-                  label: Text(ref.tr('lyrics_mark_missing')),
-                ),
-            ],
+              ],
+            ),
           ),
-        ],
-      ),
-    ),
+        ),
+      );
+    },
   );
 }
 

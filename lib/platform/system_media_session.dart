@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_media_session/flutter_media_session.dart';
 
 import '../domain/models.dart';
 import '../playback/playback_engine.dart';
@@ -19,21 +21,24 @@ class SystemMediaSession {
     required this.previous,
     required this.seek,
     required this.refresh,
-    MethodChannel channel = const MethodChannel('yureru/system_media'),
-  }) : _channel = channel {
-    _channel.setMethodCallHandler(_handleCommand);
+    MethodChannel? channel = const MethodChannel('yureru/system_media'),
+  }) : _channel = channel,
+       _platformSession = channel == null ? FlutterMediaSession() : null {
+    _channel?.setMethodCallHandler(_handleCommand);
   }
 
   final PlaybackEngine engine;
   final MediaAction play, pause, toggle, next, previous;
   final Future<void> Function(Duration) seek;
   final VoidCallback refresh;
-  final MethodChannel _channel;
+  final MethodChannel? _channel;
+  final FlutterMediaSession? _platformSession;
   Map<String, Object?>? _signature;
   Map<String, Object?>? _pending;
   bool _active = false;
   bool _sending = false;
   bool _disposed = false;
+  bool _platformActive = false;
 
   void update({
     required MediaItem? media,
@@ -51,7 +56,13 @@ class SystemMediaSession {
         'mediaId': media!.id,
         'title': media.title,
         'artist': media.artist ?? '',
-        'artworkPath': media.preferredImagePath,
+        // The system player should identify the current video. Use its frame
+        // thumbnail before jacket art, while artwork-only items keep the
+        // selected jacket image.
+        'artworkPath':
+            media.viewAvailability == MediaViewAvailability.artworkOnly
+            ? media.preferredImagePath
+            : media.thumbnailPath ?? media.artworkPath,
         'durationMs': snapshot.duration.inMilliseconds.clamp(0, 1 << 53),
         'positionMs': position,
         'playing': snapshot.isPlaying,
@@ -68,6 +79,91 @@ class SystemMediaSession {
     unawaited(_flush());
   }
 
+  String? _systemArtworkPath(String? artworkPath) {
+    if (artworkPath == null || artworkPath.isEmpty) return null;
+    if (Platform.isAndroid || Platform.isLinux) {
+      return Uri.file(artworkPath).toString();
+    }
+    return artworkPath;
+  }
+
+  void _bindPlatformActions() {
+    final session = _platformSession;
+    if (session == null) return;
+    session.setActionHandler(
+      onPlay: () => unawaited(_perform(play)),
+      onPause: () => unawaited(_perform(pause)),
+      onSkipToNext: () => unawaited(_perform(next)),
+      onSkipToPrevious: () => unawaited(_perform(previous)),
+      onSeekTo: (position) => unawaited(_performSeek(position)),
+    );
+  }
+
+  Future<void> _perform(MediaAction action) async {
+    if (_disposed || !_active) return;
+    try {
+      await action();
+      if (!_disposed) refresh();
+    } catch (_) {}
+  }
+
+  Future<void> _performSeek(Duration position) async {
+    if (_disposed || !_active) return;
+    final duration = engine.snapshot.duration;
+    if (duration <= Duration.zero) return;
+    try {
+      await seek(
+        Duration(
+          milliseconds: position.inMilliseconds.clamp(
+            0,
+            duration.inMilliseconds,
+          ),
+        ),
+      );
+      if (!_disposed) refresh();
+    } catch (_) {}
+  }
+
+  Future<void> _sendPlatformPayload(Map<String, Object?> payload) async {
+    final session = _platformSession!;
+    if (payload['active'] != true) {
+      if (_platformActive) {
+        await session.deactivate();
+        _platformActive = false;
+      }
+      return;
+    }
+    if (!_platformActive) {
+      await session.activate();
+      _platformActive = true;
+      _bindPlatformActions();
+    }
+
+    final artworkPath = payload['artworkPath'] as String?;
+    await FlutterMediaSessionPlatform.instance.updateMetadata(
+      MediaMetadata(
+        title: payload['title'] as String?,
+        artist: payload['artist'] as String?,
+        album: payload['album'] as String?,
+        artworkUri: _systemArtworkPath(artworkPath),
+        duration: Duration(
+          milliseconds: (payload['durationMs'] as num?)?.toInt() ?? 0,
+        ),
+      ),
+    );
+    await FlutterMediaSessionPlatform.instance.updatePlaybackState(
+      PlaybackState(
+        status: payload['playing'] == true
+            ? PlaybackStatus.playing
+            : PlaybackStatus.paused,
+        position: Duration(
+          milliseconds: (payload['positionMs'] as num?)?.toInt() ?? 0,
+        ),
+        speed: (payload['rate'] as num?)?.toDouble() ?? 1,
+      ),
+    );
+  }
+
   Future<void> _flush() async {
     if (_sending || _disposed) return;
     _sending = true;
@@ -76,7 +172,12 @@ class SystemMediaSession {
         final payload = _pending;
         _pending = null;
         try {
-          await _channel.invokeMethod<void>('update', payload);
+          final channel = _channel;
+          if (channel != null) {
+            await channel.invokeMethod<void>('update', payload);
+          } else if (_platformSession != null && payload != null) {
+            await _sendPlatformPayload(payload);
+          }
         } on MissingPluginException {
           /* Platform integration is optional. */
         } on PlatformException {
@@ -122,13 +223,22 @@ class SystemMediaSession {
     if (_disposed) return;
     _disposed = true;
     _pending = null;
-    _channel.setMethodCallHandler(null);
-    try {
-      await _channel.invokeMethod<void>('clear');
-    } on MissingPluginException {
-      /* No native session to clear. */
-    } on PlatformException {
-      /* The app may already be terminating. */
+    final channel = _channel;
+    if (channel != null) {
+      channel.setMethodCallHandler(null);
+      try {
+        await channel.invokeMethod<void>('clear');
+      } on MissingPluginException {
+        /* No native session to clear. */
+      } on PlatformException {
+        /* The app may already be terminating. */
+      }
+    }
+    if (_platformActive) {
+      try {
+        await _platformSession?.deactivate();
+      } catch (_) {}
+      _platformActive = false;
     }
   }
 }

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="y-gradient" x1="0" y1="0.42" x2="1" y2="0.7">
+      <stop offset="0" stop-color="#08c9f5"/>
+      <stop offset="0.23" stop-color="#0877ff"/>
+      <stop offset="0.5" stop-color="#762cf4"/>
+      <stop offset="0.76" stop-color="#dd30dc"/>
+      <stop offset="1" stop-color="#fa48bc"/>
+    </linearGradient>
+  </defs>
+  <path
+    d="M334 348
+       C356 325 393 327 417 357
+       L570 548
+       C590 573 608 591 627 591
+       C647 591 666 570 686 543
+       L822 358
+       C846 325 884 318 911 343
+       C938 369 936 405 912 436
+       L744 653
+       C714 692 704 717 704 761
+       L704 850
+       C704 909 672 946 627 946
+       C582 946 549 909 549 850
+       L549 761
+       C549 717 539 693 509 655
+       L331 434
+       C306 403 307 375 334 348Z"
+    fill="url(#y-gradient)"/>
+</svg>

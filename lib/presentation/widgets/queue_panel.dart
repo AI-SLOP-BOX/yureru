@@ -46,9 +46,10 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
   final ScrollController _scrollController = ScrollController();
   String? _lastCurrentId;
   String? _editingLyricsMediaId;
+  String? _lyricsViewedFromMediaId;
 
-  void _removeQueueItem(int queueIndex, String id) {
-    final removesCurrent = ref.read(queueProvider).currentId == id;
+  void _removeQueueItem(int queueIndex) {
+    final removesCurrent = ref.read(queueProvider).index == queueIndex;
     ref.read(queueProvider.notifier).removeAt(queueIndex);
     if (!removesCurrent) return;
     final next = ref.read(queueProvider);
@@ -60,7 +61,8 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
   }
 
   Widget _queueSwipeBackground({
-    required String icon,
+    required Widget icon,
+    required String label,
     required Alignment alignment,
     required Color color,
   }) => Container(
@@ -70,8 +72,41 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
       borderRadius: BorderRadius.circular(10),
     ),
     padding: const EdgeInsets.symmetric(horizontal: 18),
-    child: AppSvgIcon(icon, size: 24, color: Colors.white),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        icon,
+        const SizedBox(width: 8),
+        Text(
+          label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    ),
   );
+
+  void _addQueueItemToTemporarySpace(
+    BuildContext context,
+    WidgetRef ref,
+    String mediaId,
+  ) {
+    if (ref.read(libraryProvider).byId(mediaId) == null) return;
+    final current = ref.read(temporarySpaceProvider);
+    ref.read(temporarySpaceProvider.notifier).state = [...current, mediaId];
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            ref.tr('added_to_temporary_space_count').replaceAll('{count}', '1'),
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
 
   Widget _queueReorderHandle({
     required int index,
@@ -109,25 +144,44 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
     final showLyricsTab =
         currentMedia != null && !currentMedia.lyricsButtonHidden;
     final requestedLyrics = ref.watch(lyricsPanelProvider);
+    final lyricsPreference = ref.watch(queueLyricsPreferenceProvider);
     final showLyrics = showLyricsTab && requestedLyrics;
+    if (showLyrics && _lyricsViewedFromMediaId == null) {
+      _lyricsViewedFromMediaId = currentMedia.id;
+    }
     final editingLyrics =
         q.currentId != null && _editingLyricsMediaId == q.currentId;
     final displayIndices = List<int>.generate(q.queue.length, (index) => index);
+    final occurrenceByQueueIndex = <int, int>{};
+    final occurrences = <String, int>{};
+    for (var index = 0; index < q.queue.length; index++) {
+      final id = q.queue[index];
+      final ordinal = (occurrences[id] ?? 0) + 1;
+      occurrences[id] = ordinal;
+      occurrenceByQueueIndex[index] = ordinal;
+    }
+    final queueIndexWidth = (displayIndices.length.toString().length * 10.0)
+        .clamp(22.0, 54.0)
+        .toDouble();
     if (q.hasCurrent && q.currentId != _lastCurrentId) {
       _lastCurrentId = q.currentId;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!_scrollController.hasClients) return;
-        final position = _scrollController.position;
-        final target = (q.index * _queueRowExtent).clamp(
-          0.0,
-          position.maxScrollExtent,
-        );
-        _scrollController.animateTo(
-          target,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-        );
-      });
+      if (lyricsPreference == QueueLyricsPreference.automatic) {
+        // In automatic mode, try lyrics for each newly selected item. The
+        // LyricsPanel reports an empty source and returns to the queue when
+        // this item has no lyrics.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              ref.read(queueLyricsPreferenceProvider) ==
+                  QueueLyricsPreference.automatic &&
+              ref.read(queueProvider).currentId == q.currentId) {
+            ref.read(lyricsPanelProvider.notifier).state =
+                currentMedia != null && !currentMedia.lyricsButtonHidden;
+          }
+        });
+      }
+      // Keep the user's current queue viewport when playback advances.
+      // Auto-scrolling to q.index on every track change moved the active row
+      // to the top of the panel, which looked like the queue had reset.
     }
     return SizedBox(
       width: widget.width,
@@ -239,37 +293,28 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                     children: [
                       QueueLyricsTabs(
                         showLyrics: showLyrics,
+                        queueCount: q.queue.length,
                         showLyricsTab: showLyricsTab,
                         showQueueTab: !editingLyrics,
                         onQueue: () {
+                          _lyricsViewedFromMediaId = null;
+                          ref
+                                  .read(queueLyricsPreferenceProvider.notifier)
+                                  .state =
+                              QueueLyricsPreference.queue;
                           ref.read(lyricsPanelProvider.notifier).state = false;
                           ref.read(queueVisibleProvider.notifier).state = true;
                         },
                         onLyrics: () {
+                          _lyricsViewedFromMediaId = currentMedia?.id;
+                          ref
+                                  .read(queueLyricsPreferenceProvider.notifier)
+                                  .state =
+                              QueueLyricsPreference.lyrics;
                           ref.read(queueVisibleProvider.notifier).state = true;
                           ref.read(lyricsPanelProvider.notifier).state = true;
                         },
                       ),
-                      if (!editingLyrics) const SizedBox(width: 8),
-                      if (!editingLyrics)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: themeCard(context),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            '${q.queue.length}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: themeTextSub(context),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
                       if (widget.onClose != null) ...[
                         const Spacer(),
                         IconButton(
@@ -299,6 +344,27 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                     ? q.currentId
                                     : null;
                               });
+                            },
+                            onLyricsUnavailable: () {
+                              if (lyricsPreference ==
+                                      QueueLyricsPreference.automatic &&
+                                  ref.read(queueProvider).currentId ==
+                                      currentMedia.id) {
+                                ref.read(lyricsPanelProvider.notifier).state =
+                                    false;
+                                _lyricsViewedFromMediaId = null;
+                                return;
+                              }
+                              // Keep an explicit empty-lyrics view available
+                              // for the current item. If playback advances
+                              // while lyrics are open, return to the queue
+                              // when the new item has no lyrics configured.
+                              if (_lyricsViewedFromMediaId != null &&
+                                  _lyricsViewedFromMediaId != currentMedia.id) {
+                                ref.read(lyricsPanelProvider.notifier).state =
+                                    false;
+                                _lyricsViewedFromMediaId = null;
+                              }
                             },
                           )
                         : Center(
@@ -337,6 +403,8 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                       itemBuilder: (c, i) {
                         final queueIndex = displayIndices[i];
                         final id = q.queue[queueIndex];
+                        final duplicateOrdinal =
+                            occurrenceByQueueIndex[queueIndex]!;
                         final m = lib.byId(id);
                         final cur = queueIndex == q.index && q.hasCurrent;
                         final knownDur =
@@ -350,30 +418,39 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                         final textPrimary = themeTextPrimary(context);
                         final textSub = themeTextSub(context);
                         return Dismissible(
-                          key: ValueKey('queue-dismiss-$id'),
+                          key: ValueKey('queue-dismiss-$id-$duplicateOrdinal'),
                           direction: m == null
                               ? DismissDirection.endToStart
                               : DismissDirection.horizontal,
                           confirmDismiss: (direction) async {
                             if (direction == DismissDirection.startToEnd) {
-                              await runTrackAction(
+                              _addQueueItemToTemporarySpace(
                                 context,
                                 ref,
-                                m!,
-                                'add_playlist',
+                                m!.id,
                               );
                               return false;
                             }
                             return true;
                           },
-                          onDismissed: (_) => _removeQueueItem(queueIndex, id),
+                          onDismissed: (_) => _removeQueueItem(queueIndex),
                           background: _queueSwipeBackground(
-                            icon: 'playlist_add',
+                            icon: const Icon(
+                              Icons.space_dashboard_outlined,
+                              size: 24,
+                              color: Colors.white,
+                            ),
+                            label: ref.tr('temporary_space'),
                             alignment: Alignment.centerLeft,
                             color: themeAccent(context),
                           ),
                           secondaryBackground: _queueSwipeBackground(
-                            icon: 'delete',
+                            icon: const AppSvgIcon(
+                              'delete',
+                              size: 24,
+                              color: Colors.white,
+                            ),
+                            label: ref.tr('remove_from_queue'),
                             alignment: Alignment.centerRight,
                             color: Colors.red,
                           ),
@@ -427,7 +504,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                   child: Row(
                                     children: [
                                       SizedBox(
-                                        width: 22,
+                                        width: queueIndexWidth,
                                         child: cur
                                             ? Icon(
                                                 Icons.equalizer_rounded,
@@ -441,6 +518,8 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                             : Text(
                                                 '${queueIndex + 1}',
                                                 textAlign: TextAlign.center,
+                                                maxLines: 1,
+                                                softWrap: false,
                                                 style: TextStyle(
                                                   fontSize: 12.5,
                                                   fontWeight: FontWeight.w500,
@@ -551,7 +630,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                         visualDensity: VisualDensity.compact,
                                         tooltip: ref.tr('remove_from_queue'),
                                         onPressed: () =>
-                                            _removeQueueItem(queueIndex, id),
+                                            _removeQueueItem(queueIndex),
                                       ),
                                       const SizedBox(width: 2),
                                       _queueReorderHandle(

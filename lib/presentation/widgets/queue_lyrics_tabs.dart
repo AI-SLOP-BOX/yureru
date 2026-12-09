@@ -10,6 +10,7 @@ class QueueLyricsTabs extends ConsumerWidget {
     required this.showLyrics,
     required this.onQueue,
     required this.onLyrics,
+    this.queueCount = 0,
     this.showLyricsTab = true,
     this.showQueueTab = true,
   });
@@ -17,6 +18,7 @@ class QueueLyricsTabs extends ConsumerWidget {
   final bool showLyrics;
   final VoidCallback onQueue;
   final VoidCallback onLyrics;
+  final int queueCount;
   final bool showLyricsTab;
   final bool showQueueTab;
 
@@ -27,6 +29,7 @@ class QueueLyricsTabs extends ConsumerWidget {
         if (showQueueTab)
           _Tab(
             label: ref.tr('next_contents'),
+            count: queueCount,
             selected: !showLyrics,
             onTap: onQueue,
           ),
@@ -43,11 +46,13 @@ class _Tab extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.count,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final int? count;
 
   @override
   Widget build(BuildContext context) {
@@ -60,13 +65,39 @@ class _Tab extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 15,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 15,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+                if (count != null) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: themeCard(context),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '$count',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: themeTextSub(context),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
             const SizedBox(height: 5),
             AnimatedContainer(

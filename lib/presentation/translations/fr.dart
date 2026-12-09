@@ -12,7 +12,7 @@ const Map<String, String> frBase = {
   'temporary_playback': 'Lecture temporaire • Non enregistré',
   'app_title': 'Yureru',
   'library': 'Bibliothèque',
-  'all_videos': 'Morceaux',
+  'all_videos': 'Vidéos',
   'playlists': 'Playlists',
   'settings': 'Paramètres',
   'new_playlist': 'Nouvelle playlist',
@@ -69,7 +69,10 @@ const Map<String, String> frBase = {
   'default_media_player': 'Lecteur multimédia par défaut',
   'default_media_player_desc': 'Uniquement pour les fichiers audio et vidéo',
   'set_default_media_player': 'Définir Yureru comme lecteur par défaut',
-  'default_media_player_set': 'Lecteur par défaut mis à jour',
+  'default_media_player_set':
+      'Yureru est le lecteur par défaut pour {assigned} formats. {kept} conservent leur application actuelle',
+  'default_media_player_unchanged':
+      'Les applications par défaut n’ont pas changé',
   'default_media_player_failed': 'Mise à jour impossible : {error}',
 };
 
@@ -200,6 +203,7 @@ const Map<String, String> frFeature = {
   'image_priority_by_screen': 'Selon l’écran',
   'image_priority_artwork': 'Pochette',
   'image_priority_thumbnail': 'Miniature',
+  'image_priority_follow_player': 'Mode du lecteur',
   'image_priority_home': 'Accueil',
   'image_priority_playlists': 'Listes de lecture',
   'image_priority_albums': 'Albums',
@@ -309,6 +313,7 @@ const Map<String, String> frExtra = {
       'Cette playlist est vide\nChoisissez Ajouter des vidéos dans le menu pour en ajouter depuis la bibliothèque',
   'no_playlist_matches': 'Aucune vidéo ne correspond à « {query} »',
   'add_from_library': 'Ajouter depuis la bibliothèque',
+  'add_another_playlist_copy': 'Ajouter un autre exemplaire à la playlist',
   'video': 'Vidéo',
   'added_media_title': '« {title} » ajouté',
   'add_videos': 'Ajouter des vidéos',
@@ -338,6 +343,9 @@ const Map<String, String> frLibrary = {
   'select_all': 'Tout sélectionner dans la liste',
   'clear_selection': 'Effacer la sélection',
   'select_multiple': 'Sélection multiple',
+  'selection_shortcuts':
+      'Maj-clic : Sélectionner une plage · Échap : Annuler la sélection',
+  'selection_all_shortcut': '⌘A / Ctrl+A : Tout sélectionner dans cette liste',
   'bulk_edit_creator': 'Modifier les artistes en lot',
   'no_media': 'Aucun média dans la bibliothèque',
   'search_media': 'Rechercher des titres et des artistes',

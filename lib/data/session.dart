@@ -5,18 +5,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_state.dart';
 
-/// Last session: queue layout + per-video positions. Restored on launch
-/// (paused, no autoplay) so playback resumes where it stopped.
+/// Last session: queue layout and the current video's resume point. The point
+/// is cleared when the user switches videos and restored paused on launch.
 class SessionStore {
   const SessionStore();
   static const _kQueue = 'yureru.session.queue.v1';
   static const _kPositions = 'yureru.session.positions.v1';
+  static Future<void> _queueWrites = Future<void>.value();
 
-  Future<void> saveQueue(QueueState s) async {
-    try {
+  Future<void> saveQueue(QueueState s) {
+    final encoded = jsonEncode(s.toJson());
+    final write = _queueWrites.then((_) async {
       final p = await SharedPreferences.getInstance();
-      await p.setString(_kQueue, jsonEncode(s.toJson()));
-    } catch (_) {}
+      await p.setString(_kQueue, encoded);
+    });
+    final safeWrite = write.catchError((Object _) {});
+    _queueWrites = safeWrite;
+    return safeWrite;
   }
 
   Future<QueueState?> loadQueue() async {
@@ -65,6 +70,13 @@ class SessionStore {
     try {
       final p = await SharedPreferences.getInstance();
       await p.setString(_kPositions, jsonEncode({id: 0}));
+    } catch (_) {}
+  }
+
+  Future<void> clearAllPositions() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.remove(_kPositions);
     } catch (_) {}
   }
 

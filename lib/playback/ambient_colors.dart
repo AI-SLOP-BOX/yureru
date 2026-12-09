@@ -621,8 +621,9 @@ Future<ui.Image> renderAmbientGlow(
   // The caller measures the real video view in the app window. Using a fixed
   // centered rectangle made edge colors stretch at the wrong scale whenever
   // the player moved or resized.
-  final playerAperture =
-      aperture ?? const Rect.fromLTWH(0.255, 0.30, 0.43, 0.44);
+  final playerAperture = matteOnly
+      ? (aperture ?? const Rect.fromLTWH(0.255, 0.30, 0.43, 0.44))
+      : const Rect.fromLTWH(0, 0, 1, 1);
   // Edge sampling ignores encoded black bars, so the glow aperture must use
   // the same active-picture bounds. Otherwise the light is anchored to the
   // player frame and appears detached from the visible image.
@@ -846,7 +847,10 @@ Future<ui.Image> renderAmbientGlow(
       late Color color;
       late double alpha;
       if (signedDistance <= 0) {
-        // The picture and its rounded corner stay untouched by the backdrop.
+        // Keep the ambient field continuous beneath the video surface. This
+        // image is painted behind the player, so punching out a transparent
+        // aperture only exposes the app's black base when transformed bounds
+        // differ slightly from the platform video surface.
         final horizontalColor = Color.lerp(
           colorAt(top, horizontalPosition),
           colorAt(bottom, horizontalPosition),
@@ -873,7 +877,7 @@ Future<ui.Image> renderAmbientGlow(
           verticalColor,
           1 - horizontalWeight,
         )!;
-        alpha = 0;
+        alpha = matteOnly ? 0 : 1;
       } else if (qx > 0 && qy > 0) {
         // Project corner pixels onto the circular arc and blend the two edge
         // profiles by arc angle. This also fills the rounded-corner cutout

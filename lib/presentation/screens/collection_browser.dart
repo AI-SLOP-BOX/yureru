@@ -5,8 +5,10 @@ import '../../domain/models.dart';
 import '../../library/media_collections.dart';
 import '../../playback/playback_controller.dart';
 import '../i18n.dart';
+import '../selection_range.dart';
 import '../theme.dart';
 import 'media_metadata_editor.dart';
+import 'batch_metadata_editor.dart';
 import '../widgets/app_svg_icon.dart';
 import '../widgets/thumb_image.dart';
 import '../widgets/duration_text.dart';
@@ -26,6 +28,107 @@ class CollectionBrowser extends ConsumerStatefulWidget {
 
 class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
   String? _selectedId;
+  bool _selectionMode = false;
+  final Set<String> _selectedIds = <String>{};
+  String? _selectionAnchor;
+  List<String> _selectionOrder = const [];
+
+  void _clearSelection() {
+    setState(() {
+      _selectionMode = false;
+      _selectedIds.clear();
+      _selectionAnchor = null;
+      _selectionOrder = const [];
+    });
+  }
+
+  void _toggleSelected(String id, List<MediaItem> items) {
+    setState(() {
+      _selectionMode = true;
+      _selectionOrder = [for (final item in items) item.id];
+      _selectionAnchor = toggleSelectionInRange(
+        selected: _selectedIds,
+        order: _selectionOrder,
+        id: id,
+        anchor: _selectionAnchor,
+        shift: isShiftSelectionPressed,
+      );
+    });
+  }
+
+  void _selectVisible(List<MediaItem> visible) {
+    setState(() {
+      _selectionMode = true;
+      _selectionOrder = [for (final item in visible) item.id];
+      _selectedIds.addAll(_selectionOrder);
+      _selectionAnchor = _selectionOrder.isEmpty ? null : _selectionOrder.last;
+    });
+  }
+
+  void _deselectVisible(List<MediaItem> visible) {
+    setState(() {
+      _selectedIds.removeAll(visible.map((item) => item.id));
+      if (_selectedIds.isEmpty) {
+        _selectionMode = false;
+        _selectionAnchor = null;
+      }
+    });
+  }
+
+  Future<void> _addSelectedToSpace() async {
+    if (_selectedIds.isEmpty) return;
+    final ids = _selectedIds.toList();
+    final current = ref.read(temporarySpaceProvider);
+    ref.read(temporarySpaceProvider.notifier).state = [...current, ...ids];
+    _clearSelection();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ref
+              .tr('added_to_temporary_space_count')
+              .replaceAll('{count}', '${ids.length}'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _addSelectedToPlaylist() async {
+    if (_selectedIds.isEmpty) return;
+    final playlists = ref
+        .read(libraryProvider)
+        .playlists
+        .where((playlist) => !playlist.isSmart)
+        .toList();
+    if (playlists.isEmpty) return;
+    final playlistId = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final playlist in playlists)
+              ListTile(
+                title: Text(displayTitle(playlist.name)),
+                subtitle: Text(ref.tracksCount(playlist.mediaIds.length)),
+                onTap: () => Navigator.pop(sheetContext, playlist.id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (playlistId == null || !mounted) return;
+    await ref
+        .read(libraryProvider.notifier)
+        .addMediaToPlaylist(playlistId, _selectedIds.toList());
+    if (!mounted) return;
+    _clearSelection();
+  }
+
+  Future<void> _editSelected() async {
+    final ids = _selectionOrder.where(_selectedIds.contains).toList();
+    await showBatchMetadataEditor(context, ref, ids);
+  }
 
   @override
   void didUpdateWidget(CollectionBrowser oldWidget) {
@@ -179,6 +282,17 @@ class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
                 icon: const AppSvgIcon('collection_shuffle', size: 18),
                 label: Text(ref.tr('shuffle')),
               ),
+              if (!_selectionMode)
+                OutlinedButton.icon(
+                  onPressed: () {
+                    _selectionOrder = [
+                      for (final item in collection.items) item.id,
+                    ];
+                    setState(() => _selectionMode = true);
+                  },
+                  icon: const Icon(Icons.checklist_rounded, size: 18),
+                  label: Text(ref.tr('select_tracks')),
+                ),
             ],
           ),
         ],
@@ -192,7 +306,9 @@ class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
     bool showDiscs,
     String? currentId,
     bool wide,
+    List<MediaItem> items,
   ) {
+    final isSelected = _selectedIds.contains(media.id);
     return TrackContextMenuRegion(
       ref: ref,
       media: media,
@@ -203,15 +319,34 @@ class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
         selectedTileColor: Theme.of(
           context,
         ).colorScheme.primary.withValues(alpha: 0.12),
-        selected: currentId == media.id,
-        leading: ThumbImage(
-          seed: media.title,
-          mediaId: media.id,
-          localPath: media.localPath,
-          imageContext: widget.kind == CollectionKind.albums
-              ? MediaImageContext.album
-              : MediaImageContext.home,
-        ),
+        selected: isSelected || (!_selectionMode && currentId == media.id),
+        leading: _selectionMode
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Checkbox(
+                    value: isSelected,
+                    onChanged: (_) => _toggleSelected(media.id, items),
+                  ),
+                  ThumbImage(
+                    seed: media.title,
+                    mediaId: media.id,
+                    localPath: media.localPath,
+                    imageContext: widget.kind == CollectionKind.albums
+                        ? MediaImageContext.album
+                        : MediaImageContext.home,
+                    size: 42,
+                  ),
+                ],
+              )
+            : ThumbImage(
+                seed: media.title,
+                mediaId: media.id,
+                localPath: media.localPath,
+                imageContext: widget.kind == CollectionKind.albums
+                    ? MediaImageContext.album
+                    : MediaImageContext.home,
+              ),
         title: Row(
           children: [
             Expanded(
@@ -246,34 +381,111 @@ class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
                 localPath: media.localPath,
                 durationMs: media.durationMs,
               ),
-            PopupMenuButton<String>(
-              tooltip: ref.tr('browse_track_actions'),
-              icon: const AppSvgIcon('more_horizontal'),
-              onSelected: (action) {
-                if (action == 'edit') {
-                  showMediaMetadataEditor(context, ref, media);
-                } else {
-                  runTrackAction(context, ref, media, action);
-                }
-              },
-              itemBuilder: (_) => [
-                ...trackActionItems(ref, media),
-                const PopupMenuDivider(),
-                PopupMenuItem(
-                  value: 'edit',
-                  child: Row(
-                    children: [
-                      const AppSvgIcon('collection_edit', size: 18),
-                      const SizedBox(width: 12),
-                      Flexible(child: Text(ref.tr('metadata_edit_title'))),
-                    ],
+            if (!_selectionMode)
+              PopupMenuButton<String>(
+                tooltip: ref.tr('browse_track_actions'),
+                icon: const AppSvgIcon('more_horizontal'),
+                onSelected: (action) {
+                  if (action == 'edit') {
+                    showMediaMetadataEditor(context, ref, media);
+                  } else {
+                    runTrackAction(context, ref, media, action);
+                  }
+                },
+                itemBuilder: (_) => [
+                  ...trackActionItems(ref, media),
+                  const PopupMenuDivider(),
+                  PopupMenuItem(
+                    value: 'edit',
+                    child: Row(
+                      children: [
+                        const AppSvgIcon('collection_edit', size: 18),
+                        const SizedBox(width: 12),
+                        Flexible(child: Text(ref.tr('metadata_edit_title'))),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
           ],
         ),
-        onTap: () => _play(collection.items, selected: media),
+        onTap: _selectionMode || isShiftSelectionPressed
+            ? () => _toggleSelected(media.id, items)
+            : () => _play(collection.items, selected: media),
+      ),
+    );
+  }
+
+  Widget _selectionToolbar(List<MediaItem> visible) {
+    if (!_selectionMode) return const SizedBox.shrink();
+    final visibleIds = visible.map((item) => item.id).toSet();
+    final hiddenCount = _selectedIds
+        .where((id) => !visibleIds.contains(id))
+        .length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Chip(
+                label: Text(
+                  ref
+                      .tr('batch_count')
+                      .replaceAll('{count}', '${_selectedIds.length}'),
+                ),
+              ),
+              TextButton(
+                onPressed: _clearSelection,
+                child: Text(ref.tr('browse_finish_selection')),
+              ),
+            ],
+          ),
+          if (hiddenCount > 0)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(
+                ref
+                    .tr('browse_hidden_selection')
+                    .replaceAll('{count}', '$hiddenCount'),
+                style: TextStyle(color: themeTextSub(context), fontSize: 12),
+              ),
+            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              TextButton(
+                onPressed: () => _selectVisible(visible),
+                child: Text(ref.tr('browse_select_visible')),
+              ),
+              if (hiddenCount > 0)
+                TextButton(
+                  onPressed: () => _deselectVisible(visible),
+                  child: Text(ref.tr('browse_deselect_visible')),
+                ),
+              FilledButton.tonalIcon(
+                onPressed: _selectedIds.isEmpty ? null : _editSelected,
+                icon: const Icon(Icons.edit_note_rounded, size: 18),
+                label: Text(ref.tr('batch_metadata')),
+              ),
+              IconButton.filledTonal(
+                tooltip: ref.tr('add_playlist'),
+                onPressed: _selectedIds.isEmpty ? null : _addSelectedToPlaylist,
+                icon: const Icon(Icons.playlist_add_rounded),
+              ),
+              IconButton.filledTonal(
+                tooltip: ref.tr('add_to_temporary_space'),
+                onPressed: _selectedIds.isEmpty ? null : _addSelectedToSpace,
+                icon: const Icon(Icons.space_dashboard_outlined),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -302,53 +514,59 @@ class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
                 matches(m),
           )
           .toList();
-      return LayoutBuilder(
-        builder: (context, constraints) => Column(
-          children: [
-            Expanded(
-              child: CustomScrollView(
-                key: ValueKey('collection-detail-${collection.id}'),
-                slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    sliver: SliverToBoxAdapter(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          TextButton.icon(
-                            onPressed: () => setState(() {
-                              _selectedId = null;
-                            }),
-                            icon: const AppSvgIcon('back', size: 18),
-                            label: Text(ref.tr('back')),
-                          ),
-                          _hero(collection),
-                        ],
+      return SelectionShortcutRegion(
+        onClear: _clearSelection,
+        onSelectAll: () => _selectVisible(visible),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Column(
+            children: [
+              _selectionToolbar(visible),
+              Expanded(
+                child: CustomScrollView(
+                  key: ValueKey('collection-detail-${collection.id}'),
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      sliver: SliverToBoxAdapter(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            TextButton.icon(
+                              onPressed: () => setState(() {
+                                _selectedId = null;
+                              }),
+                              icon: const AppSvgIcon('back', size: 18),
+                              label: Text(ref.tr('back')),
+                            ),
+                            _hero(collection),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  if (visible.isEmpty)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: _empty(searching: query.isNotEmpty),
-                    ),
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-                    sliver: SliverList.builder(
-                      itemCount: visible.length,
-                      itemBuilder: (_, index) => _track(
-                        visible[index],
-                        collection,
-                        showDiscs,
-                        currentId,
-                        constraints.maxWidth >= 520,
+                    if (visible.isEmpty)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: _empty(searching: query.isNotEmpty),
+                      ),
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
+                      sliver: SliverList.builder(
+                        itemCount: visible.length,
+                        itemBuilder: (_, index) => _track(
+                          visible[index],
+                          collection,
+                          showDiscs,
+                          currentId,
+                          constraints.maxWidth >= 520,
+                          collection.items,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }

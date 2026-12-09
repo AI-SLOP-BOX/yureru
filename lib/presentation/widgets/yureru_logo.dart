@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 const _brandWaveColors = [
   Color(0xFF38BDF8),
@@ -7,11 +8,84 @@ const _brandWaveColors = [
   Color(0xFFEC4899),
 ];
 
+/// Gradient Y mark traced from the supplied Y logo artwork.
+class YureruMark extends StatelessWidget {
+  final double size;
+  const YureruMark({super.key, this.size = 40});
+
+  @override
+  Widget build(BuildContext context) => SvgPicture.asset(
+    'assets/brand/y.svg',
+    width: size,
+    height: size,
+    semanticsLabel: 'Yureru',
+  );
+}
+
+class YureruMarkButton extends StatelessWidget {
+  final VoidCallback onPressed;
+  final String tooltip;
+  final bool revealed;
+  final bool active;
+  final Key? buttonKey;
+  final double size;
+
+  const YureruMarkButton({
+    super.key,
+    required this.onPressed,
+    required this.tooltip,
+    this.revealed = false,
+    this.active = false,
+    this.buttonKey,
+    this.size = 24,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final flipped = revealed || active;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        key: buttonKey,
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onPressed,
+          child: SizedBox(
+            width: size + 8,
+            height: size + 8,
+            child: Center(
+              child: AnimatedRotation(
+                turns: flipped ? 0.5 : 0,
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeInOutCubic,
+                child: active
+                    ? ColorFiltered(
+                        colorFilter: ColorFilter.mode(accent, BlendMode.srcIn),
+                        child: YureruMark(size: size),
+                      )
+                    : YureruMark(size: size),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Crisp, vector-rendered animated wave logo blended with soundwave aesthetics.
 class YureruWaveLogo extends StatefulWidget {
   final double size;
   final bool animate;
-  const YureruWaveLogo({super.key, this.size = 36, this.animate = false});
+  final Color? tint;
+  const YureruWaveLogo({
+    super.key,
+    this.size = 36,
+    this.animate = false,
+    this.tint,
+  });
 
   @override
   State<YureruWaveLogo> createState() => _YureruWaveLogoState();
@@ -58,7 +132,10 @@ class _YureruWaveLogoState extends State<YureruWaveLogo>
         animation: _ctrl,
         builder: (context, _) {
           return CustomPaint(
-            painter: _WaveLogoPainter(phase: _ctrl.value * 2 * math.pi),
+            painter: _WaveLogoPainter(
+              phase: _ctrl.value * 2 * math.pi,
+              tint: widget.tint,
+            ),
           );
         },
       ),
@@ -83,18 +160,20 @@ class _BarData {
 
 class _WaveLogoPainter extends CustomPainter {
   final double phase;
-  _WaveLogoPainter({required this.phase});
+  final Color? tint;
+  _WaveLogoPainter({required this.phase, required this.tint});
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
 
+    final colors = tint == null ? _brandWaveColors : [tint!, tint!, tint!];
     final glowPaint = Paint()
       ..shader = RadialGradient(
         colors: [
-          _brandWaveColors[1].withValues(alpha: 0.18),
-          _brandWaveColors[0].withValues(alpha: 0.05),
+          colors[1].withValues(alpha: 0.18),
+          colors[0].withValues(alpha: 0.05),
           Colors.transparent,
         ],
       ).createShader(Rect.fromLTWH(0, 0, w, h));
@@ -107,21 +186,21 @@ class _WaveLogoPainter extends CustomPainter {
         baseH: 0.45,
         animAmp: 0.12,
         speedMult: 1.0,
-        color: _brandWaveColors[0],
+        color: colors[0],
       ),
       _BarData(
         xRatio: 0.50,
         baseH: 0.70,
         animAmp: 0.16,
         speedMult: 1.4,
-        color: _brandWaveColors[1],
+        color: colors[1],
       ),
       _BarData(
         xRatio: 0.72,
         baseH: 0.48,
         animAmp: 0.10,
         speedMult: 1.2,
-        color: _brandWaveColors[2],
+        color: colors[2],
       ),
     ];
 
@@ -161,7 +240,7 @@ class _WaveLogoPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _WaveLogoPainter oldDelegate) {
-    return oldDelegate.phase != phase;
+    return oldDelegate.phase != phase || oldDelegate.tint != tint;
   }
 }
 

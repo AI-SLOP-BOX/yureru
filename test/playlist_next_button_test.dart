@@ -130,9 +130,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final nextButton = find.byKey(const ValueKey('playlist-play-next-later'));
-    await tester.ensureVisible(nextButton);
-    await tester.tap(nextButton);
+    await tester.tap(find.byTooltip('メニュー').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('次に再生').last);
     await tester.pumpAndSettle();
 
     expect(queue.state.currentId, 'current');

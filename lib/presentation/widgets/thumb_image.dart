@@ -84,14 +84,33 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
       _future = null;
       _jacketFuture = null;
     } else {
-      _future = _loadThumbnail(id, path, highRes: widget.highRes);
-      _jacketFuture = widget.forceArtwork
-          ? ThumbnailService.jacketArtworkForMedia(
-              mediaId: id,
-              localPath: path,
-              highRes: widget.highRes,
-            )
-          : null;
+      // Imported files live in Yureru-managed storage, so a missing path is
+      // definitive and should not be sent through native thumbnail/ffmpeg
+      // extraction. Referenced files may require a macOS security-scoped
+      // bookmark, so their existence must remain checked by the native path.
+      final imported = ref.read(libraryProvider).byId(id)?.origin == 'imported';
+      _future = _loadThumbnail(
+        id,
+        path,
+        highRes: widget.highRes,
+        checkFileExists: imported,
+      );
+      if (widget.forceArtwork) {
+        final thumbnailFuture = _future!;
+        _jacketFuture = () async {
+          if (imported && !await File(path).exists()) return null;
+          final jacket = await ThumbnailService.jacketArtworkForMedia(
+            mediaId: id,
+            localPath: path,
+            highRes: widget.highRes,
+          );
+          // Image mode must remain useful for video-only items. When there is
+          // no separate jacket image, show the generated video thumbnail.
+          return jacket ?? await thumbnailFuture;
+        }();
+      } else {
+        _jacketFuture = null;
+      }
     }
   }
 
@@ -99,7 +118,9 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
     String mediaId,
     String localPath, {
     required bool highRes,
+    bool checkFileExists = false,
   }) async {
+    if (checkFileExists && !await File(localPath).exists()) return null;
     final image = await ThumbnailService.forMedia(
       mediaId: mediaId,
       localPath: localPath,
@@ -119,6 +140,14 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
   Widget build(BuildContext context) {
     final f = _future;
     final priorities = ref.watch(mediaImagePriorityProvider);
+    final followsPlayerMode =
+        widget.playlistId == null &&
+        (widget.imageContext == null ||
+            widget.imageContext == MediaImageContext.home) &&
+        priorities[MediaImageContext.home] == MediaImagePriority.followPlayer;
+    final playerViewMode = followsPlayerMode
+        ? ref.watch(playerViewModeProvider)
+        : null;
     final imagePaths = widget.mediaId == null
         ? null
         : ref.watch(
@@ -146,7 +175,9 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
                 useArtwork: widget.useArtwork,
               );
               final preferArtwork =
-                  effectivePriority == MediaImagePriority.artworkFirst;
+                  effectivePriority == MediaImagePriority.artworkFirst ||
+                  (effectivePriority == MediaImagePriority.followPlayer &&
+                      playerViewMode == PlayerViewMode.image);
               return (
                 preferArtwork
                     ? media.artworkPath ?? media.thumbnailPath
@@ -163,30 +194,32 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
               (lib) => lib.playlistById(widget.playlistId!)?.artworkPath,
             ),
           );
+    // A Riverpod selector must return a value with stable equality. Building
+    // a new List here made every read look like a change and left playlist
+    // rows in an endless rebuild loop. Read the library once instead.
+    final library = ref.watch(libraryProvider);
+    final playlistForCollage =
+        widget.playlistId == null || !widget.playlistCover
+        ? null
+        : library.playlistById(widget.playlistId!);
     final playlistMedia =
-        widget.playlistId == null ||
-            !widget.playlistCover ||
-            !widget.enablePlaylistCollage
+        playlistForCollage == null || !widget.enablePlaylistCollage
         ? const <MediaItem>[]
-        : ref.watch(
-            libraryProvider.select((lib) {
-              final playlist = lib.playlistById(widget.playlistId!);
-              if (playlist == null) return const <MediaItem>[];
-              final uniqueMedia = <String, MediaItem>{};
-              for (final id in playlist.mediaIds) {
-                final item = lib.byId(id);
-                if (item != null) uniqueMedia.putIfAbsent(id, () => item);
-              }
-              final topPlayed = uniqueMedia.values.toList()
-                ..sort((a, b) {
-                  final byScore = b.recommendationScore.compareTo(
-                    a.recommendationScore,
-                  );
-                  return byScore != 0 ? byScore : a.id.compareTo(b.id);
-                });
-              return topPlayed.take(4).toList(growable: false);
-            }),
-          );
+        : () {
+            final uniqueMedia = <String, MediaItem>{};
+            for (final id in playlistForCollage.mediaIds) {
+              final item = library.byId(id);
+              if (item != null) uniqueMedia.putIfAbsent(id, () => item);
+            }
+            final topPlayed = uniqueMedia.values.toList()
+              ..sort((a, b) {
+                final byScore = b.recommendationScore.compareTo(
+                  a.recommendationScore,
+                );
+                return byScore != 0 ? byScore : a.id.compareTo(b.id);
+              });
+            return topPlayed.take(4).toList(growable: false);
+          }();
     final imagePath = playlistArtworkPath ?? imagePaths?.$1;
     final secondaryImagePath = imagePaths?.$2;
     final fallback = ThumbBox(

@@ -10,6 +10,14 @@ import 'package:yureru/presentation/i18n.dart';
 import 'package:yureru/presentation/screens/videos_screen.dart';
 import 'package:yureru/presentation/theme.dart';
 
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  void setMediaForUiTest(List<MediaItem> media) {
+    state = LibraryState(media: media, loaded: true);
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   for (final width in [390.0, 1200.0]) {
@@ -24,6 +32,9 @@ void main() {
           overrides: [
             engineProvider.overrideWithValue(FakePlaybackEngine()),
             repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+            libraryProvider.overrideWith(
+              (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+            ),
             activeLanguageCodeProvider.overrideWithValue('ja'),
           ],
           child: MaterialApp(
@@ -48,7 +59,8 @@ void main() {
         artist: 'Shared',
         localPath: '/missing/b.mp3',
       );
-      await container.read(libraryProvider.notifier).addMedia([a, b]);
+      (container.read(libraryProvider.notifier) as _TestLibraryNotifier)
+          .setMediaForUiTest([a, b]);
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('お気に入りのみ表示'));
       await tester.pumpAndSettle();

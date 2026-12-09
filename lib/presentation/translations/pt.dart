@@ -12,7 +12,7 @@ const Map<String, String> ptBase = {
   'temporary_playback': 'Reprodução temporária • Não salvo',
   'app_title': 'Yureru',
   'library': 'Biblioteca',
-  'all_videos': 'Faixas',
+  'all_videos': 'Vídeos',
   'playlists': 'Playlists',
   'settings': 'Configurações',
   'new_playlist': 'Nova playlist',
@@ -68,7 +68,9 @@ const Map<String, String> ptBase = {
   'default_media_player': 'Reprodutor de mídia padrão',
   'default_media_player_desc': 'Somente para arquivos de áudio e vídeo',
   'set_default_media_player': 'Definir Yureru como reprodutor padrão',
-  'default_media_player_set': 'Preferências do reprodutor atualizadas',
+  'default_media_player_set':
+      'Yureru agora é o padrão para {assigned} formatos. {kept} mantêm o app atual',
+  'default_media_player_unchanged': 'Os apps padrão não foram alterados',
   'default_media_player_failed': 'Não foi possível atualizar: {error}',
 };
 
@@ -197,6 +199,7 @@ const Map<String, String> ptFeature = {
   'image_priority_by_screen': 'Por tela',
   'image_priority_artwork': 'Capa',
   'image_priority_thumbnail': 'Miniatura',
+  'image_priority_follow_player': 'Modo do player',
   'image_priority_home': 'Início',
   'image_priority_playlists': 'Playlists',
   'image_priority_albums': 'Álbuns',
@@ -307,6 +310,7 @@ const Map<String, String> ptExtra = {
       'Esta playlist está vazia\nEscolha Adicionar vídeos no menu para incluir itens da biblioteca',
   'no_playlist_matches': 'Nenhum vídeo corresponde a “{query}”',
   'add_from_library': 'Adicionar da biblioteca',
+  'add_another_playlist_copy': 'Adicionar outra cópia à playlist',
   'video': 'Vídeo',
   'added_media_title': '“{title}” adicionado',
   'add_videos': 'Adicionar vídeos',
@@ -336,6 +340,9 @@ const Map<String, String> ptLibrary = {
   'select_all': 'Selecionar tudo o que está visível',
   'clear_selection': 'Limpar seleção',
   'select_multiple': 'Selecionar vários',
+  'selection_shortcuts':
+      'Shift+clique: Selecionar intervalo · Esc: Limpar seleção',
+  'selection_all_shortcut': '⌘A / Ctrl+A: Selecionar toda esta lista',
   'bulk_edit_creator': 'Editar artistas em lote',
   'no_media': 'Não há mídias na biblioteca',
   'search_media': 'Buscar títulos e artistas',

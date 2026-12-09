@@ -12,6 +12,7 @@ import '../../data/thumbnails.dart';
 import '../../platform/window_utils.dart';
 import '../../playback/playback_controller.dart';
 import '../i18n.dart';
+import '../widgets/semantics_safe_slider.dart';
 
 class ExtensionsScreen extends ConsumerWidget {
   const ExtensionsScreen({super.key});
@@ -504,6 +505,14 @@ class _ExtensionContributionsState
       if (!grants.contains(YureruExtensionPermission.pictureInPicture)) return;
       final isStarting = type == 'pip.start';
       final pipState = ref.read(pictureInPictureProvider.notifier);
+      if (Platform.isMacOS) {
+        if (!ref.read(queueProvider).hasCurrent) return;
+        final request = isStarting
+            ? pictureInPictureStartRequestProvider
+            : pictureInPictureRestoreRequestProvider;
+        ref.read(request.notifier).state++;
+        return;
+      }
       final isDesktopPip = Platform.isWindows || Platform.isLinux;
       final changesSurface = isDesktopPip || Platform.isAndroid;
       if (!isStarting) {
@@ -905,12 +914,14 @@ class _ExtensionContributionsState
                               Text(
                                 '${block['label']} · ${(form[block['id']] as double).toStringAsFixed(2)}',
                               ),
-                              Slider(
-                                min: block['min'] as double,
-                                max: block['max'] as double,
-                                value: form[block['id']] as double,
-                                onChanged: (value) => setPageState(
-                                  () => form[block['id'] as String] = value,
+                              semanticsSafeSlider(
+                                Slider(
+                                  min: block['min'] as double,
+                                  max: block['max'] as double,
+                                  value: form[block['id']] as double,
+                                  onChanged: (value) => setPageState(
+                                    () => form[block['id'] as String] = value,
+                                  ),
                                 ),
                               ),
                             ],

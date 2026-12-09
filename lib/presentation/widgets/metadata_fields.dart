@@ -82,6 +82,7 @@ class CreatorNamesField extends StatefulWidget {
     required this.borderColor,
     required this.isDark,
     required this.onChanged,
+    this.suggestions = const [],
     this.strings,
     this.autofocusEntry = false,
   });
@@ -92,6 +93,7 @@ class CreatorNamesField extends StatefulWidget {
   final Color borderColor;
   final bool isDark;
   final ValueChanged<List<String>> onChanged;
+  final List<String> suggestions;
   final String Function(String key)? strings;
   final bool autofocusEntry;
 
@@ -108,6 +110,16 @@ class CreatorNamesFieldState extends State<CreatorNamesField> {
     splitCreatorNames(widget.initialValue),
   );
   final _entryController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _entryController.addListener(_onEntryChanged);
+  }
+
+  void _onEntryChanged() {
+    if (mounted) setState(() {});
+  }
 
   /// Commits text still sitting in the input before the parent form saves.
   void commitPendingInput() => _addName(_entryController.value.text);
@@ -138,6 +150,67 @@ class CreatorNamesFieldState extends State<CreatorNamesField> {
   void _removeName(String name) {
     setState(() => _names.remove(name));
     widget.onChanged(List.unmodifiable(_names));
+  }
+
+  List<String> get _matchingSuggestions {
+    final query = _normalizeForSuggestion(_entryController.text);
+    if (query.isEmpty) return const [];
+    final alreadySelected = _names.map(_normalizeForSuggestion).toSet();
+    final ranked = <(String, int, double)>[];
+    for (final name in widget.suggestions) {
+      final candidate = _normalizeForSuggestion(name);
+      if (candidate.isEmpty || alreadySelected.contains(candidate)) continue;
+      final distance = _editDistance(query, candidate);
+      final ratio =
+          distance /
+          (query.length > candidate.length ? query.length : candidate.length);
+      if (candidate == query) continue;
+      if (candidate.startsWith(query)) {
+        ranked.add((name, 0, ratio));
+      } else if (candidate.contains(query)) {
+        ranked.add((name, 1, ratio));
+      } else if (query.length >= 2 && ratio <= 0.45) {
+        ranked.add((name, 2, ratio));
+      }
+    }
+    ranked.sort((a, b) {
+      final group = a.$2.compareTo(b.$2);
+      if (group != 0) return group;
+      final closeness = a.$3.compareTo(b.$3);
+      return closeness != 0 ? closeness : a.$1.compareTo(b.$1);
+    });
+    return ranked.take(5).map((entry) => entry.$1).toList();
+  }
+
+  String _normalizeForSuggestion(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+
+  int _editDistance(String left, String right) {
+    final a = left.runes.toList();
+    final b = right.runes.toList();
+    var previous = List<int>.generate(b.length + 1, (index) => index);
+    for (var i = 1; i <= a.length; i++) {
+      final current = List<int>.filled(b.length + 1, 0)..[0] = i;
+      for (var j = 1; j <= b.length; j++) {
+        final substitution = previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1);
+        current[j] = [
+          previous[j] + 1,
+          current[j - 1] + 1,
+          substitution,
+        ].reduce((x, y) => x < y ? x : y);
+      }
+      previous = current;
+    }
+    return previous[b.length];
+  }
+
+  void _selectSuggestion(String name) {
+    setState(() {
+      _entryController.value = TextEditingValue(
+        text: name,
+        selection: TextSelection.collapsed(offset: name.length),
+      );
+    });
   }
 
   Future<void> _editName(String original) async {
@@ -215,6 +288,7 @@ class CreatorNamesFieldState extends State<CreatorNamesField> {
 
   @override
   Widget build(BuildContext context) {
+    final suggestions = _matchingSuggestions;
     final fieldBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(8),
       borderSide: BorderSide(color: widget.borderColor),
@@ -322,6 +396,34 @@ class CreatorNamesFieldState extends State<CreatorNamesField> {
             ),
           ],
         ),
+        if (suggestions.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 4),
+            child: Text(
+              widget.text('creator_suggestion', 'この人ですか？'),
+              style: TextStyle(
+                color: widget.labelColor,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final name in suggestions)
+                ActionChip(
+                  avatar: const Icon(Icons.person_outline_rounded, size: 16),
+                  label: Text(name),
+                  onPressed: () => _selectSuggestion(name),
+                  visualDensity: VisualDensity.compact,
+                  side: BorderSide(color: widget.borderColor),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 4),
       ],
     );

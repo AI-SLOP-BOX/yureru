@@ -8,8 +8,16 @@ import 'package:yureru/data/store.dart';
 import 'package:yureru/domain/models.dart';
 import 'package:yureru/playback/fake_engine.dart';
 import 'package:yureru/presentation/i18n.dart';
-import 'package:yureru/presentation/screens/settings_screen.dart';
+import 'package:yureru/presentation/screens/settings_library_screen.dart';
 import 'package:yureru/presentation/theme.dart';
+
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  void setMediaForUiTest(List<MediaItem> media) {
+    state = LibraryState(media: media, loaded: true);
+  }
+}
 
 void main() {
   testWidgets(
@@ -28,17 +36,20 @@ void main() {
         ProviderScope(
           overrides: [
             repositoryProvider.overrideWithValue(repository),
+            libraryProvider.overrideWith(
+              (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+            ),
             engineProvider.overrideWithValue(FakePlaybackEngine()),
             activeLanguageCodeProvider.overrideWithValue('ja'),
           ],
           child: MaterialApp(
             theme: yureruTheme(),
-            home: const Scaffold(body: SettingsScreen()),
+            home: const LibraryManagementScreen(),
           ),
         ),
       );
       final container = ProviderScope.containerOf(
-        tester.element(find.byType(SettingsScreen)),
+        tester.element(find.byType(LibraryManagementScreen)),
       );
       final item = MediaItem(
         id: 'track',
@@ -47,9 +58,9 @@ void main() {
         isFavorite: true,
         lastPlayedAt: DateTime.utc(2026),
       );
-      await container.read(libraryProvider.notifier).addMedia([item]);
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, 'ライブラリ'));
+      await repository.saveMedia([item]);
+      (container.read(libraryProvider.notifier) as _TestLibraryNotifier)
+          .setMediaForUiTest([item]);
       await tester.pumpAndSettle();
       await tester.tap(find.text('再生履歴を消去'));
       await tester.pumpAndSettle();

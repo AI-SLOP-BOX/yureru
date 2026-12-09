@@ -6,29 +6,37 @@
 
 #include "generated_plugin_registrant.h"
 
-#include <ffmpeg_kit_flutter_new_full/f_fmpeg_kit_flutter_plugin.h>
+#include <desktop_multi_window/desktop_multi_window_plugin.h>
+#include <ffmpeg_kit_flutter_new_video/f_fmpeg_kit_flutter_plugin.h>
+#include <flutter_media_session/flutter_media_session_plugin.h>
 #include <media_kit_libs_linux/media_kit_libs_linux_plugin.h>
-#include <media_kit_video/media_kit_video_plugin.h>
 #include <quickjs_engine/quickjs_engine_plugin.h>
 #include <screen_retriever_linux/screen_retriever_linux_plugin.h>
+#include <media_kit_video/media_kit_video_plugin.h>
 #include <window_manager/window_manager_plugin.h>
 
 void fl_register_plugins(FlPluginRegistry* registry) {
-  g_autoptr(FlPluginRegistrar) ffmpeg_kit_flutter_new_full_registrar =
+  g_autoptr(FlPluginRegistrar) desktop_multi_window_registrar =
+      fl_plugin_registry_get_registrar_for_plugin(registry, "DesktopMultiWindowPlugin");
+  desktop_multi_window_plugin_register_with_registrar(desktop_multi_window_registrar);
+  g_autoptr(FlPluginRegistrar) ffmpeg_kit_flutter_new_video_registrar =
       fl_plugin_registry_get_registrar_for_plugin(registry, "FFmpegKitFlutterPlugin");
-  f_fmpeg_kit_flutter_plugin_register_with_registrar(ffmpeg_kit_flutter_new_full_registrar);
+  f_fmpeg_kit_flutter_plugin_register_with_registrar(ffmpeg_kit_flutter_new_video_registrar);
+  g_autoptr(FlPluginRegistrar) flutter_media_session_registrar =
+      fl_plugin_registry_get_registrar_for_plugin(registry, "FlutterMediaSessionPlugin");
+  flutter_media_session_plugin_register_with_registrar(flutter_media_session_registrar);
   g_autoptr(FlPluginRegistrar) media_kit_libs_linux_registrar =
       fl_plugin_registry_get_registrar_for_plugin(registry, "MediaKitLibsLinuxPlugin");
   media_kit_libs_linux_plugin_register_with_registrar(media_kit_libs_linux_registrar);
-  g_autoptr(FlPluginRegistrar) media_kit_video_registrar =
-      fl_plugin_registry_get_registrar_for_plugin(registry, "MediaKitVideoPlugin");
-  media_kit_video_plugin_register_with_registrar(media_kit_video_registrar);
   g_autoptr(FlPluginRegistrar) quickjs_engine_registrar =
       fl_plugin_registry_get_registrar_for_plugin(registry, "QuickjsEnginePlugin");
   quickjs_engine_plugin_register_with_registrar(quickjs_engine_registrar);
   g_autoptr(FlPluginRegistrar) screen_retriever_linux_registrar =
       fl_plugin_registry_get_registrar_for_plugin(registry, "ScreenRetrieverLinuxPlugin");
   screen_retriever_linux_plugin_register_with_registrar(screen_retriever_linux_registrar);
+  g_autoptr(FlPluginRegistrar) media_kit_video_registrar =
+      fl_plugin_registry_get_registrar_for_plugin(registry, "MediaKitVideoPlugin");
+  media_kit_video_plugin_register_with_registrar(media_kit_video_registrar);
   g_autoptr(FlPluginRegistrar) window_manager_registrar =
       fl_plugin_registry_get_registrar_for_plugin(registry, "WindowManagerPlugin");
   window_manager_plugin_register_with_registrar(window_manager_registrar);

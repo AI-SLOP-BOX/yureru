@@ -18,6 +18,7 @@ import '../theme.dart';
 import '../widgets/ambient_backdrop.dart';
 import '../widgets/semantics_safe_slider.dart';
 import '../widgets/app_svg_icon.dart';
+import '../widgets/checked_menu_label.dart';
 import '../widgets/transport_icon.dart';
 import '../widgets/skip_next_icon.dart';
 import '../widgets/lyrics_panel.dart';
@@ -63,10 +64,12 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
         : ref.read(libraryProvider).byId(currentId);
     _lastMediaId = currentId;
     _showLyrics =
-        currentMedia?.lyricsPathForView(
-          artwork: ref.read(playerViewModeProvider) == PlayerViewMode.image,
-        ) !=
-        null;
+        currentMedia
+            ?.lyricsPathForView(
+              artwork: ref.read(playerViewModeProvider) == PlayerViewMode.image,
+            )
+            ?.isNotEmpty ==
+        true;
     _reveal();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -188,10 +191,10 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
       final mode = ref.read(playerViewModeProvider);
       setState(() {
         _showLyrics =
-            nextMedia?.lyricsPathForView(
-              artwork: mode == PlayerViewMode.image,
-            ) !=
-            null;
+            nextMedia
+                ?.lyricsPathForView(artwork: mode == PlayerViewMode.image)
+                ?.isNotEmpty ==
+            true;
       });
     });
     final media = ref
@@ -247,10 +250,16 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                   SafeArea(
                     child: LayoutBuilder(
                       builder: (context, constraints) {
+                        final shortLandscape = constraints.maxHeight < 500;
                         final wide =
                             constraints.maxWidth >= 860 ||
-                            (constraints.maxWidth >= 600 &&
-                                constraints.maxHeight < 500);
+                            (constraints.maxWidth >= 600 && shortLandscape);
+                        final topInset = shortLandscape
+                            ? (constraints.maxWidth < 600 ? 88.0 : 52.0)
+                            : constraints.maxWidth < 600
+                            ? 112.0
+                            : 68.0;
+                        final bottomInset = shortLandscape ? 84.0 : 138.0;
                         final content = _visual(media, engine, mode);
                         final lyrics = LyricsPanel(
                           key: ValueKey(media.id),
@@ -267,9 +276,9 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                         return Padding(
                           padding: EdgeInsets.fromLTRB(
                             wide ? 56 : 20,
-                            constraints.maxWidth < 600 ? 112 : 68,
+                            topInset,
                             wide ? 56 : 20,
-                            138,
+                            bottomInset,
                           ),
                           child: wide
                               ? Center(
@@ -356,6 +365,7 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                                   MediaViewAvailability.both)
                                 PopupMenuButton<PlayerViewMode>(
                                   tooltip: ref.tr('immersive_view_options'),
+                                  menuPadding: EdgeInsets.zero,
                                   onOpened: () {
                                     _editingControls = true;
                                     _reveal();
@@ -379,14 +389,19 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                                   },
                                   itemBuilder: (_) => [
                                     for (final view in PlayerViewMode.values)
-                                      CheckedPopupMenuItem(
+                                      PopupMenuItem(
                                         value: view,
-                                        checked: view == mode,
-                                        child: Text(
-                                          ref.tr(
-                                            view == PlayerViewMode.media
-                                                ? 'immersive_media_view'
-                                                : 'immersive_image_view',
+                                        height: 40,
+                                        child: CheckedMenuLabel(
+                                          checked: view == mode,
+                                          child: Text(
+                                            ref.tr(
+                                              view == PlayerViewMode.media
+                                                  ? 'immersive_media_view'
+                                                  : 'immersive_image_view',
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
                                       ),

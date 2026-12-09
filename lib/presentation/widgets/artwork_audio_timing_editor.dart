@@ -1,12 +1,13 @@
 import 'dart:io';
 
-import 'package:ffmpeg_kit_flutter_new_full/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new_full/return_code.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../playback/playback_engine.dart';
 import '../theme.dart';
+import 'semantics_safe_slider.dart';
 
 class ArtworkAudioTimingEditor extends StatefulWidget {
   const ArtworkAudioTimingEditor({
@@ -48,7 +49,11 @@ class _ArtworkAudioTimingEditorState extends State<ArtworkAudioTimingEditor> {
   @override
   void initState() {
     super.initState();
-    _prepareFuture = _preparePreview();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _prepareFuture = _preparePreview();
+      setState(() {});
+    });
     _loadWaveform();
   }
 
@@ -257,299 +262,323 @@ class _ArtworkAudioTimingEditorState extends State<ArtworkAudioTimingEditor> {
           body: SafeArea(
             top: false,
             child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 20, 24, 32),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 920),
-                    child: StreamBuilder<PlaybackSnapshot>(
-                      stream: widget.engine.snapshots,
-                      initialData: widget.engine.snapshot,
-                      builder: (context, snapshot) {
-                        final playback =
-                            snapshot.data ?? widget.engine.snapshot;
-                        final duration = playback.duration.inMilliseconds;
-                        final start = duration > 0
-                            ? _startMs.clamp(0, duration)
-                            : 0;
-                        final end = duration > 0
-                            ? _endMs.clamp(start, duration)
-                            : 0;
-                        final position = _positionMs.clamp(
-                          0,
-                          duration > 0 ? duration : 0,
-                        );
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text(
-                              widget.sourcePath
-                                  .split(Platform.pathSeparator)
-                                  .last,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: subtle, fontSize: 14),
-                            ),
-                            const SizedBox(height: 24),
-                            Row(
-                              children: [
-                                IconButton.filled(
-                                  onPressed: _previewLoading
-                                      ? null
-                                      : _togglePlayback,
-                                  iconSize: 34,
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 68,
-                                    height: 68,
-                                  ),
-                                  icon: _previewLoading
-                                      ? const SizedBox(
-                                          width: 24,
-                                          height: 24,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : Icon(
-                                          playback.isPlaying
-                                              ? Icons.pause_rounded
-                                              : Icons.play_arrow_rounded,
-                                        ),
-                                ),
-                                const SizedBox(width: 18),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      SliderTheme(
-                                        data: SliderTheme.of(context).copyWith(
-                                          trackHeight: 4,
-                                          activeTrackColor: accent,
-                                          inactiveTrackColor: themeBorder(
-                                            context,
-                                          ),
-                                          thumbColor: accent,
-                                          overlayShape:
-                                              const RoundSliderOverlayShape(
-                                                overlayRadius: 14,
-                                              ),
-                                        ),
-                                        child: Slider(
-                                          min: 0,
-                                          max: duration > 0
-                                              ? duration.toDouble()
-                                              : 1,
-                                          value: duration <= 0
-                                              ? 0
-                                              : position.toDouble(),
-                                          onChanged:
-                                              !_previewReady || duration <= 0
-                                              ? null
-                                              : (value) => _seek(value.round()),
-                                        ),
-                                      ),
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Text(
-                                            _formatMilliseconds(position),
-                                            style: TextStyle(color: subtle),
-                                          ),
-                                          Text(
-                                            _formatMilliseconds(duration),
-                                            style: TextStyle(color: subtle),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 22),
-                            Text(
-                              widget.tr('artwork_audio_trim'),
-                              style: TextStyle(
-                                color: primary,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 700;
+                final contentWidth =
+                    (constraints.maxWidth - (compact ? 28 : 64)).clamp(
+                      320.0,
+                      1600.0,
+                    );
+                return SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    compact ? 14 : 32,
+                    compact ? 12 : 20,
+                    compact ? 14 : 32,
+                    32,
+                  ),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: contentWidth),
+                      child: StreamBuilder<PlaybackSnapshot>(
+                        stream: widget.engine.snapshots,
+                        initialData: widget.engine.snapshot,
+                        builder: (context, snapshot) {
+                          final playback =
+                              snapshot.data ?? widget.engine.snapshot;
+                          final duration = playback.duration.inMilliseconds;
+                          final start = duration > 0
+                              ? _startMs.clamp(0, duration)
+                              : 0;
+                          final end = duration > 0
+                              ? _endMs.clamp(start, duration)
+                              : 0;
+                          final position = _positionMs.clamp(
+                            0,
+                            duration > 0 ? duration : 0,
+                          );
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                widget.sourcePath
+                                    .split(Platform.pathSeparator)
+                                    .last,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: subtle, fontSize: 14),
                               ),
-                            ),
-                            const SizedBox(height: 12),
-                            LayoutBuilder(
-                              builder: (context, timelineConstraints) {
-                                final width = timelineConstraints.maxWidth;
-                                final startFraction = duration <= 0
-                                    ? 0.0
-                                    : start / duration;
-                                final endFraction = duration <= 0
-                                    ? 1.0
-                                    : end / duration;
-                                final playheadFraction = duration <= 0
-                                    ? 0.0
-                                    : position / duration;
-                                return GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTapUp: (details) {
-                                    _dragTarget = _TrimDragTarget.playhead;
-                                    _updateTimelineDrag(
-                                      details.localPosition,
-                                      width,
-                                    );
-                                  },
-                                  onHorizontalDragStart: (details) =>
-                                      _beginTimelineDrag(
-                                        details.localPosition,
-                                        width,
-                                      ),
-                                  onHorizontalDragUpdate: (details) =>
+                              const SizedBox(height: 24),
+                              Row(
+                                children: [
+                                  IconButton.filled(
+                                    onPressed: _previewLoading
+                                        ? null
+                                        : _togglePlayback,
+                                    iconSize: 34,
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 68,
+                                      height: 68,
+                                    ),
+                                    icon: _previewLoading
+                                        ? const SizedBox(
+                                            width: 24,
+                                            height: 24,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : Icon(
+                                            playback.isPlaying
+                                                ? Icons.pause_rounded
+                                                : Icons.play_arrow_rounded,
+                                          ),
+                                  ),
+                                  const SizedBox(width: 18),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        SliderTheme(
+                                          data: SliderTheme.of(context).copyWith(
+                                            trackHeight: 4,
+                                            activeTrackColor: accent,
+                                            inactiveTrackColor: themeBorder(
+                                              context,
+                                            ),
+                                            thumbColor: accent,
+                                            overlayShape:
+                                                const RoundSliderOverlayShape(
+                                                  overlayRadius: 14,
+                                                ),
+                                          ),
+                                          child: semanticsSafeSlider(
+                                            Slider(
+                                              min: 0,
+                                              max: duration > 0
+                                                  ? duration.toDouble()
+                                                  : 1,
+                                              value: duration <= 0
+                                                  ? 0
+                                                  : position.toDouble(),
+                                              onChanged:
+                                                  !_previewReady ||
+                                                      duration <= 0
+                                                  ? null
+                                                  : (value) =>
+                                                        _seek(value.round()),
+                                            ),
+                                          ),
+                                        ),
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Text(
+                                              _formatMilliseconds(position),
+                                              style: TextStyle(color: subtle),
+                                            ),
+                                            Text(
+                                              _formatMilliseconds(duration),
+                                              style: TextStyle(color: subtle),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 22),
+                              Text(
+                                widget.tr('artwork_audio_trim'),
+                                style: TextStyle(
+                                  color: primary,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              LayoutBuilder(
+                                builder: (context, timelineConstraints) {
+                                  final width = timelineConstraints.maxWidth;
+                                  final startFraction = duration <= 0
+                                      ? 0.0
+                                      : start / duration;
+                                  final endFraction = duration <= 0
+                                      ? 1.0
+                                      : end / duration;
+                                  final playheadFraction = duration <= 0
+                                      ? 0.0
+                                      : position / duration;
+                                  return GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTapUp: (details) {
+                                      _dragTarget = _TrimDragTarget.playhead;
                                       _updateTimelineDrag(
                                         details.localPosition,
                                         width,
-                                      ),
-                                  onHorizontalDragEnd: (_) => setState(
-                                    () => _dragTarget = _TrimDragTarget.none,
-                                  ),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: SizedBox(
-                                      height: 142,
-                                      width: double.infinity,
-                                      child: Stack(
-                                        fit: StackFit.expand,
-                                        children: [
-                                          ColoredBox(
-                                            color: isDark
-                                                ? const Color(0xFF171717)
-                                                : const Color(0xFFE8E8E8),
-                                            child: _waveformPath == null
-                                                ? Center(
-                                                    child: _waveformLoading
-                                                        ? const CircularProgressIndicator()
-                                                        : Icon(
-                                                            Icons
-                                                                .graphic_eq_rounded,
-                                                            color: subtle,
-                                                            size: 42,
-                                                          ),
-                                                  )
-                                                : Image.file(
-                                                    File(_waveformPath!),
-                                                    fit: BoxFit.fill,
-                                                    errorBuilder: (_, _, _) =>
-                                                        const SizedBox.shrink(),
-                                                  ),
-                                          ),
-                                          CustomPaint(
-                                            painter: _AudioTrimOverlayPainter(
-                                              start: startFraction,
-                                              end: endFraction,
-                                              playhead: playheadFraction,
-                                              selection: accent,
-                                              dim: Colors.black.withValues(
-                                                alpha: isDark ? 0.62 : 0.42,
-                                              ),
-                                            ),
-                                          ),
-                                          if (!_previewReady)
-                                            Center(
-                                              child: Text(
-                                                widget.tr('timing_preview'),
-                                                style: TextStyle(
-                                                  color: Colors.white,
-                                                  fontWeight: FontWeight.w600,
-                                                  shadows: const [
-                                                    Shadow(
-                                                      color: Colors.black87,
-                                                      blurRadius: 8,
+                                      );
+                                    },
+                                    onHorizontalDragStart: (details) =>
+                                        _beginTimelineDrag(
+                                          details.localPosition,
+                                          width,
+                                        ),
+                                    onHorizontalDragUpdate: (details) =>
+                                        _updateTimelineDrag(
+                                          details.localPosition,
+                                          width,
+                                        ),
+                                    onHorizontalDragEnd: (_) => setState(
+                                      () => _dragTarget = _TrimDragTarget.none,
+                                    ),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: SizedBox(
+                                        height: constraints.maxWidth >= 1100
+                                            ? 230
+                                            : 160,
+                                        width: double.infinity,
+                                        child: Stack(
+                                          fit: StackFit.expand,
+                                          children: [
+                                            ColoredBox(
+                                              color: isDark
+                                                  ? const Color(0xFF171717)
+                                                  : const Color(0xFFE8E8E8),
+                                              child: _waveformPath == null
+                                                  ? Center(
+                                                      child: _waveformLoading
+                                                          ? const CircularProgressIndicator()
+                                                          : Icon(
+                                                              Icons
+                                                                  .graphic_eq_rounded,
+                                                              color: subtle,
+                                                              size: 42,
+                                                            ),
+                                                    )
+                                                  : Image.file(
+                                                      File(_waveformPath!),
+                                                      fit: BoxFit.fill,
+                                                      errorBuilder: (_, _, _) =>
+                                                          const SizedBox.shrink(),
                                                     ),
-                                                  ],
+                                            ),
+                                            CustomPaint(
+                                              painter: _AudioTrimOverlayPainter(
+                                                start: startFraction,
+                                                end: endFraction,
+                                                playhead: playheadFraction,
+                                                selection: accent,
+                                                dim: Colors.black.withValues(
+                                                  alpha: isDark ? 0.62 : 0.42,
                                                 ),
                                               ),
                                             ),
-                                        ],
+                                            if (!_previewReady)
+                                              Center(
+                                                child: Text(
+                                                  widget.tr('timing_preview'),
+                                                  style: TextStyle(
+                                                    color: Colors.white,
+                                                    fontWeight: FontWeight.w600,
+                                                    shadows: const [
+                                                      Shadow(
+                                                        color: Colors.black87,
+                                                        blurRadius: 8,
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                );
-                              },
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  '${widget.tr('trim_start')}: ${_formatMilliseconds(start)}',
-                                  style: TextStyle(color: subtle),
-                                ),
-                                Text(
-                                  '${widget.tr('trim_end')}: ${end >= duration && duration > 0 ? widget.tr('source_end') : _formatMilliseconds(end)}',
-                                  style: TextStyle(color: subtle),
-                                ),
-                              ],
-                            ),
-                            if (duration > 0) ...[
-                              const SizedBox(height: 18),
-                              RangeSlider(
-                                values: RangeValues(
-                                  start.toDouble(),
-                                  mathMax(start + 1, end).toDouble().clamp(
-                                    start.toDouble(),
-                                    duration.toDouble(),
-                                  ),
-                                ),
-                                min: 0,
-                                max: duration.toDouble(),
-                                onChanged: (range) {
-                                  _updateTrimStart(range.start.round());
-                                  _updateTrimEnd(range.end.round());
+                                  );
                                 },
                               ),
-                            ],
-                            const SizedBox(height: 18),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _secondsField(
-                                    context,
-                                    controller: widget.startController,
-                                    label: widget.tr('artwork_audio_offset'),
-                                    signed: true,
-                                    onChanged: () => setState(() {}),
+                              const SizedBox(height: 8),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    '${widget.tr('trim_start')}: ${_formatMilliseconds(start)}',
+                                    style: TextStyle(color: subtle),
                                   ),
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: _secondsField(
-                                    context,
-                                    controller: widget.endController,
-                                    label: widget.tr('artwork_audio_end'),
-                                    signed: false,
-                                    onChanged: () => setState(() {}),
+                                  Text(
+                                    '${widget.tr('trim_end')}: ${end >= duration && duration > 0 ? widget.tr('source_end') : _formatMilliseconds(end)}',
+                                    style: TextStyle(color: subtle),
+                                  ),
+                                ],
+                              ),
+                              if (duration > 0) ...[
+                                const SizedBox(height: 18),
+                                semanticsSafeSlider(
+                                  RangeSlider(
+                                    values: RangeValues(
+                                      start.toDouble(),
+                                      mathMax(start + 1, end).toDouble().clamp(
+                                        start.toDouble(),
+                                        duration.toDouble(),
+                                      ),
+                                    ),
+                                    min: 0,
+                                    max: duration.toDouble(),
+                                    onChanged: (range) {
+                                      _updateTrimStart(range.start.round());
+                                      _updateTrimEnd(range.end.round());
+                                    },
                                   ),
                                 ),
                               ],
-                            ),
-                            const SizedBox(height: 12),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: OutlinedButton.icon(
-                                onPressed: !_previewReady || duration <= 0
-                                    ? null
-                                    : () => _updateTrimStart(position),
-                                icon: const Icon(Icons.flag_rounded),
-                                label: Text(widget.tr('use_preview_position')),
+                              const SizedBox(height: 18),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _secondsField(
+                                      context,
+                                      controller: widget.startController,
+                                      label: widget.tr('artwork_audio_offset'),
+                                      signed: true,
+                                      onChanged: () => setState(() {}),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: _secondsField(
+                                      context,
+                                      controller: widget.endController,
+                                      label: widget.tr('artwork_audio_end'),
+                                      signed: false,
+                                      onChanged: () => setState(() {}),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                          ],
-                        );
-                      },
+                              const SizedBox(height: 12),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: OutlinedButton.icon(
+                                  onPressed: !_previewReady || duration <= 0
+                                      ? null
+                                      : () => _updateTrimStart(position),
+                                  icon: const Icon(Icons.flag_rounded),
+                                  label: Text(
+                                    widget.tr('use_preview_position'),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
         ),

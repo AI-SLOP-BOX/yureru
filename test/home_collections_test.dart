@@ -10,6 +10,14 @@ import 'package:yureru/presentation/i18n.dart';
 import 'package:yureru/presentation/screens/home_screen.dart';
 import 'package:yureru/presentation/theme.dart';
 
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  void setMediaForUiTest(List<MediaItem> media) {
+    state = LibraryState(media: media, loaded: true);
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -28,6 +36,9 @@ void main() {
         overrides: [
           engineProvider.overrideWithValue(FakePlaybackEngine()),
           repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+          libraryProvider.overrideWith(
+            (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+          ),
           activeLanguageCodeProvider.overrideWithValue('ja'),
         ],
         child: MaterialApp(
@@ -45,7 +56,8 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(HomeScreen)),
     );
-    await container.read(libraryProvider.notifier).addMedia(items);
+    (container.read(libraryProvider.notifier) as _TestLibraryNotifier)
+        .setMediaForUiTest(items);
     await tester.pumpAndSettle();
     return container;
   }
@@ -175,8 +187,8 @@ void main() {
         ], textScale: scale);
         expect(find.text('最近追加'), findsOneWidget);
         expect(find.text('A long artist credit'), findsWidgets);
-        expect(find.text('プレイリスト'), findsNothing);
-        expect(find.text('0個のプレイリスト'), findsNothing);
+        expect(find.text('再生リスト'), findsNothing);
+        expect(find.text('0個の再生リスト'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );

@@ -10,6 +10,21 @@ import 'package:yureru/presentation/i18n.dart';
 import 'package:yureru/presentation/screens/playlists_screen.dart';
 import 'package:yureru/presentation/theme.dart';
 
+class _TestLibraryNotifier extends LibraryNotifier {
+  _TestLibraryNotifier(super.repo);
+
+  @override
+  Future<Map<String, String>> addMedia(List<MediaItem> items) async {
+    final mappings = {for (final item in items) item.id: item.id};
+    state = LibraryState(
+      media: [...state.media, ...items],
+      playlists: state.playlists,
+      loaded: true,
+    );
+    return mappings;
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -24,6 +39,9 @@ void main() {
         overrides: [
           engineProvider.overrideWithValue(FakePlaybackEngine()),
           repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+          libraryProvider.overrideWith(
+            (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+          ),
           activeLanguageCodeProvider.overrideWithValue('ja'),
         ],
         child: MaterialApp(

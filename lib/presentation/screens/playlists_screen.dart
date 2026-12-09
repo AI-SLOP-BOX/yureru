@@ -3,11 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app_state.dart';
 import '../../domain/models.dart';
-import '../../playback/playback_controller.dart';
 import '../i18n.dart';
 import '../theme.dart';
 import '../widgets/app_svg_icon.dart';
+import '../widgets/checked_menu_label.dart';
 import '../widgets/page_header.dart';
+import '../widgets/playlist_actions_menu.dart';
 import '../widgets/thumb_image.dart';
 import '../widgets/unsaved_changes_guard.dart';
 
@@ -40,10 +41,12 @@ class _PlaylistsSortMenu extends ConsumerWidget {
           PlaylistsSort.name,
           PlaylistsSort.manual,
         ])
-          CheckedPopupMenuItem(
+          PopupMenuItem(
             value: value,
-            checked: value == sort,
-            child: Text(_label(ref, value)),
+            child: CheckedMenuLabel(
+              checked: value == sort,
+              child: Text(_label(ref, value)),
+            ),
           ),
       ],
       child: compact
@@ -220,34 +223,9 @@ class PlaylistsScreen extends ConsumerWidget {
                         color: themeTextSub(context),
                       ),
                     ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: ref.tr('shuffle'),
-                          icon: const Icon(Icons.shuffle_rounded, size: 20),
-                          onPressed: pl.mediaIds.isEmpty
-                              ? null
-                              : () {
-                                  showPlayerView(ref);
-                                  ref
-                                      .read(playbackControllerProvider)
-                                      .startPlaylist(pl.id, shuffle: true);
-                                },
-                        ),
-                        IconButton(
-                          tooltip: ref.tr('play'),
-                          icon: const Icon(Icons.play_arrow_rounded),
-                          onPressed: pl.mediaIds.isEmpty
-                              ? null
-                              : () {
-                                  showPlayerView(ref);
-                                  ref
-                                      .read(playbackControllerProvider)
-                                      .startPlaylist(pl.id, shuffle: false);
-                                },
-                        ),
-                      ],
+                    trailing: PlaylistActionsMenu(
+                      playlistId: pl.id,
+                      mediaIds: pl.mediaIds,
                     ),
                     onTap: onOpenPlaylist == null
                         ? null
