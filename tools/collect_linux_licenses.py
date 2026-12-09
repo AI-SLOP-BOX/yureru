@@ -11,7 +11,7 @@ import shutil
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REQUIRED_PACKAGES = {"ffmpeg_kit_flutter_new_full", "media_kit", "media_kit_libs_linux"}
+REQUIRED_PACKAGES = {"ffmpeg_kit_flutter_new_video", "media_kit", "media_kit_libs_linux"}
 
 
 def locked_hosted_packages(lock_text: str) -> dict[str, str]:
