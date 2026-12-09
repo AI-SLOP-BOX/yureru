@@ -133,6 +133,7 @@ const Map<String, String> enBase = {
       'The backup will be merged into your current library. Items with matching IDs will be updated from the backup. Some settings take effect after restarting Yureru.',
   'backup_created': 'Backup saved',
   'backup_restored': 'Restored {count} media items',
+  'thumbnail_cache_restored': 'Restored {count} thumbnails',
   'backup_failed': 'Could not process the backup',
   'name_input': 'Enter a name',
   'save_creator_blank': 'Save creator as blank',

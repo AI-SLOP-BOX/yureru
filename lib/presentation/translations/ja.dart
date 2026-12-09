@@ -118,6 +118,7 @@ const Map<String, String> jaBase = {
       'バックアップの内容を現在のライブラリに統合します。同じIDの項目はバックアップの内容で更新されます。設定の一部はYureruの再起動後に反映されます。',
   'backup_created': 'バックアップを保存しました',
   'backup_restored': '{count}件のメディアを復元しました',
+  'thumbnail_cache_restored': 'サムネイルを{count}件復元しました',
   'backup_failed': 'バックアップを処理できませんでした',
   'name_input': '名前を入力',
   'save_creator_blank': '著作者を空白にする',

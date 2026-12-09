@@ -380,6 +380,26 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     await _persistCurrentPlaylists();
   }
 
+  /// Attach thumbnails restored from a standalone thumbnail-cache archive.
+  /// Existing media records and files stay in place; only missing thumbnail
+  /// references are filled in, then the library is persisted once.
+  Future<int> mergeThumbnailCache(Map<String, String> thumbnailPaths) async {
+    if (thumbnailPaths.isEmpty) return 0;
+    var restored = 0;
+    final media = <MediaItem>[];
+    for (final item in state.media) {
+      final path = thumbnailPaths[item.id];
+      if (path != null && item.thumbnailPath == null) {
+        media.add(item.copyWith(thumbnailPath: path));
+        restored++;
+      } else {
+        media.add(item);
+      }
+    }
+    if (restored > 0) await _setMedia(media);
+    return restored;
+  }
+
   /// Adds a playable session-only item without writing it to the repository.
   void addTemporaryMedia(List<MediaItem> items) {
     if (items.isEmpty) return;

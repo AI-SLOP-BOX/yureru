@@ -890,13 +890,20 @@ class LibraryManagementScreen extends ConsumerWidget {
       await ref
           .read(libraryProvider.notifier)
           .mergeBackup(media: backup.media, playlists: backup.playlists);
+      final restoredThumbnails = await ref
+          .read(libraryProvider.notifier)
+          .mergeThumbnailCache(backup.thumbnailCachePaths);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              ref
-                  .tr('backup_restored')
-                  .replaceAll('{count}', '${backup.media.length}'),
+              restoredThumbnails > 0
+                  ? ref
+                        .tr('thumbnail_cache_restored')
+                        .replaceAll('{count}', '$restoredThumbnails')
+                  : ref
+                        .tr('backup_restored')
+                        .replaceAll('{count}', '${backup.media.length}'),
             ),
           ),
         );

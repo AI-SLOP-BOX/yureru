@@ -11,8 +11,13 @@ import '../library/library_notifier.dart';
 class RestoredLibraryBackup {
   final List<MediaItem> media;
   final List<Playlist> playlists;
+  final Map<String, String> thumbnailCachePaths;
 
-  const RestoredLibraryBackup({required this.media, required this.playlists});
+  const RestoredLibraryBackup({
+    required this.media,
+    required this.playlists,
+    this.thumbnailCachePaths = const {},
+  });
 }
 
 /// Portable library backup. Media files are optional; metadata, artwork,
@@ -167,6 +172,7 @@ class LibraryBackupService {
     }
 
     final docs = await getApplicationDocumentsDirectory();
+    final support = await getApplicationSupportDirectory();
     final files = decoded['files'] is Map
         ? Map<String, dynamic>.from(decoded['files'] as Map)
         : <String, dynamic>{};
@@ -217,10 +223,19 @@ class LibraryBackupService {
         'media',
         'artwork',
         'thumbnail',
+        'thumbnailCache',
         'lyrics',
         'audio',
       }.contains(details['category'])) {
         throw const FormatException('Backup contains an unknown file type.');
+      }
+      if (details['category'] == 'thumbnailCache') {
+        final name = details['name']?.toString() ?? '';
+        if (!RegExp(
+          r'^[0-9a-fA-F-]{36}(?:\.hi)?\.v[0-9]+\.jpg(?:\.txt)?$',
+        ).hasMatch(name)) {
+          throw const FormatException('Backup contains an invalid thumbnail.');
+        }
       }
       final archiveFile = archive.find('files/${entry.key}');
       if (archiveFile == null || !archiveFile.isFile) {
@@ -228,6 +243,7 @@ class LibraryBackupService {
       }
     }
     final restoredPaths = <String, String>{};
+    final restoredThumbnailCachePaths = <String, String>{};
     for (final entry in files.entries) {
       final details = entry.value;
       if (details is! Map) {
@@ -245,15 +261,18 @@ class LibraryBackupService {
       final folder = switch (category) {
         'artwork' => 'yureru_artwork',
         'thumbnail' => 'yureru_thumbnails',
+        'thumbnailCache' => 'yureru_thumbs',
         'lyrics' => 'yureru_lyrics',
         'audio' => 'yureru_audio_sources',
         _ => 'yureru_media',
       };
-      final directory = Directory('${docs.path}/$folder');
+      final basePath = category == 'thumbnailCache' ? support.path : docs.path;
+      final directory = Directory('$basePath/$folder');
       await directory.create(recursive: true);
-      final target = File(
-        '${directory.path}/restore_${DateTime.now().microsecondsSinceEpoch}_${entry.key}_$boundedName',
-      );
+      final targetName = category == 'thumbnailCache'
+          ? boundedName
+          : 'restore_${DateTime.now().microsecondsSinceEpoch}_${entry.key}_$boundedName';
+      final target = File('${directory.path}/$targetName');
       final archiveFile = archive.find('files/${entry.key}')!;
       final output = OutputFileStream(target.path);
       try {
@@ -262,6 +281,14 @@ class LibraryBackupService {
         output.closeSync();
       }
       restoredPaths[entry.key] = target.path;
+      if (category == 'thumbnailCache') {
+        final match = RegExp(
+          r'^([0-9a-fA-F-]{36})\.v[0-9]+\.jpg$',
+        ).firstMatch(boundedName);
+        if (match != null) {
+          restoredThumbnailCachePaths[match.group(1)!] = target.path;
+        }
+      }
     }
 
     String? resolve(Object? value) {
@@ -300,7 +327,11 @@ class LibraryBackupService {
       playlists.add(Playlist.fromJson(json));
     }
     await _restorePreferences(decoded['preferences']);
-    return RestoredLibraryBackup(media: media, playlists: playlists);
+    return RestoredLibraryBackup(
+      media: media,
+      playlists: playlists,
+      thumbnailCachePaths: restoredThumbnailCachePaths,
+    );
   }
 
   Future<void> _restorePreferences(Object? raw) async {
