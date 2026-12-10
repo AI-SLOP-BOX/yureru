@@ -84,7 +84,8 @@ class ThumbnailService {
       final out = await cacheFileFor(mediaId);
       final sidecar = File('${out.path}.txt');
       if (!await sidecar.exists()) return null;
-      return int.tryParse((await sidecar.readAsString()).trim());
+      final timeMs = int.tryParse((await sidecar.readAsString()).trim());
+      return timeMs != null && timeMs >= 0 ? timeMs : null;
     } catch (_) {
       return null;
     }
@@ -262,12 +263,17 @@ class ThumbnailService {
       }
       // Some containers carry poster art as an attached picture stream or
       // image attachment. Prefer that authored image over a sampled frame.
-      final embedded = await _extractEmbeddedArtwork(
-        mediaId,
-        localPath,
-        maxWidth,
-        highRes: highRes,
-      );
+      // Android's MediaMetadataRetriever handles embedded cover images and
+      // video frames natively. FFprobeKit's embedded-art bridge is unreliable
+      // on several Android builds, so avoid paying for a failing probe first.
+      final embedded = Platform.isAndroid
+          ? null
+          : await _extractEmbeddedArtwork(
+              mediaId,
+              localPath,
+              maxWidth,
+              highRes: highRes,
+            );
       if (embedded != null) return embedded;
       // Keep already generated thumbnails for non-WebM media when a new
       // embedded-art probe finds nothing. The cache format change is needed
@@ -295,10 +301,10 @@ class ThumbnailService {
           maxWidth,
           highRes: highRes,
         );
-        // AVFoundation does not decode every container/codec in the library
-        // (notably some MKV, AVI and MPEG variants). Recover with ffmpeg when
-        // the native extractor cannot produce a frame.
-        if (native != null || !Platform.isMacOS) return native;
+        // Native extractors can fail on particular containers and codecs on
+        // every platform. FFmpeg Kit is bundled for the supported app targets,
+        // so use it as a recovery path instead of leaving a blank thumbnail.
+        if (native != null) return native;
         return _generateWithFfmpeg(
           mediaId,
           localPath,
@@ -330,6 +336,8 @@ class ThumbnailService {
           await File(
             '${output.path}.txt',
           ).writeAsBytes(await oldSidecar.readAsBytes(), flush: true);
+        } else {
+          await File('${output.path}.txt').writeAsString('-1');
         }
         return output;
       } catch (_) {
@@ -447,9 +455,9 @@ class ThumbnailService {
         if (await output.exists()) await output.delete();
         return null;
       }
-      // Embedded art is static; remove stale generated-frame seek metadata.
+      // Embedded art is static; mark the cache complete without a frame time.
       final sidecar = File('${output.path}.txt');
-      if (await sidecar.exists()) await sidecar.delete();
+      await sidecar.writeAsString('-1');
       return output;
     } catch (error) {
       debugPrint('thumb: embedded art unavailable for $mediaId: $error');
@@ -533,6 +541,32 @@ class ThumbnailService {
     bool highRes = false,
   }) async {
     try {
+      if (Platform.isAndroid) {
+        final out = await cacheFileFor(mediaId, highRes: highRes);
+        final result = await mediaPickerChannel.invokeMethod<Map>(
+          'makeThumbnail',
+          {'path': localPath, 'maxWidth': maxWidth},
+        );
+        final data = result?['jpg'] as Uint8List?;
+        if (data == null || data.isEmpty) return null;
+        final bestMs = (result?['timeMs'] as num?)?.toInt();
+        await out.parent.create(recursive: true);
+        await out.writeAsBytes(data, flush: true);
+        final sidecar = File('${out.path}.txt');
+        if (bestMs != null && bestMs >= 0) {
+          await sidecar.writeAsString('$bestMs');
+        } else {
+          // A negative timestamp marks a finished static embedded cover so
+          // it is not regenerated on every app launch.
+          await sidecar.writeAsString('-1');
+        }
+        for (final legacy in await legacyCacheFilesFor(mediaId)) {
+          if (legacy.path != out.path && await legacy.exists()) {
+            await legacy.delete();
+          }
+        }
+        return out;
+      }
       if (!Platform.isMacOS) {
         return await _generateWithMediaKit(
           mediaId,

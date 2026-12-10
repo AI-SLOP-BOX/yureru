@@ -301,6 +301,7 @@ class _AppShellState extends ConsumerState<AppShell>
   }
 
   Future<void> _generateMissingThumbnails(List<MediaItem> media) async {
+    final generatedPaths = <String, String>{};
     for (final item in media) {
       if (!mounted) return;
       try {
@@ -308,8 +309,9 @@ class _AppShellState extends ConsumerState<AppShell>
           mediaId: item.id,
           localPath: item.localPath,
         );
-        if (generated == null &&
-            _thumbnailGenerationAttempted[item.id] == item.localPath) {
+        if (generated != null) {
+          generatedPaths[item.id] = generated.path;
+        } else if (_thumbnailGenerationAttempted[item.id] == item.localPath) {
           // Let a later library update retry; thumbnail generation can fail
           // transiently while a file is being imported or its decoder starts.
           _thumbnailGenerationAttempted.remove(item.id);
@@ -321,6 +323,13 @@ class _AppShellState extends ConsumerState<AppShell>
           _thumbnailGenerationAttempted.remove(item.id);
         }
       }
+    }
+    if (mounted && generatedPaths.isNotEmpty) {
+      // Persist the cache references in one write so every library surface
+      // (including metadata and OS media controls) can use the generated art.
+      await ref
+          .read(libraryProvider.notifier)
+          .mergeThumbnailCache(generatedPaths);
     }
   }
 

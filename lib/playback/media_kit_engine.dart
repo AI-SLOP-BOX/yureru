@@ -22,9 +22,13 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   static const _backgroundPlaybackChannel = MethodChannel(
     'yureru/media_picker',
   );
+  static const _androidAudioFocusChannel = MethodChannel('yureru/audio_focus');
   static const _nativePipChannel = MethodChannel('yureru/native_pip');
   MediaKitPlaybackEngine() {
     _nativePipChannel.setMethodCallHandler(_handleNativePipCall);
+    _androidAudioFocusChannel.setMethodCallHandler(
+      _handleAndroidAudioFocusCall,
+    );
     _stallWatchdog = Timer.periodic(const Duration(seconds: 3), (_) {
       unawaited(_checkForStalledPlayback());
     });
@@ -70,6 +74,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   bool _stallRecoveryAttempted = false;
   bool _stallRecoveryInFlight = false;
   bool _playbackRequested = false;
+  bool _resumeAfterAudioFocusGain = false;
 
   Future<void> _checkForStalledPlayback() async {
     final player = _player;
@@ -268,7 +273,12 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
             _nativePipChannel.invokeMethod<void>('setPlaying', playing),
           );
         }
-        unawaited(_setAndroidBackgroundPlayback(playing));
+        // Keep the foreground service alive during a temporary focus loss.
+        // Android 15+ requires a foreground service (or a top activity) to
+        // request focus again when the interrupted playback resumes.
+        unawaited(
+          _setAndroidBackgroundPlayback(playing || _resumeAfterAudioFocusGain),
+        );
       }),
     );
     _subs.add(
@@ -359,6 +369,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   Future<void> load(PlaybackSource source, {bool autoplay = true}) async {
     final continueInNativePip = _nativePipActive;
     final continueInDetachedPip = _detachedPipActive;
+    _resumeAfterAudioFocusGain = false;
     _activeSource = source;
     _playbackRequested = autoplay;
     if (Platform.isMacOS) {
@@ -400,16 +411,31 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     await _ensureVideoController(p);
     _snap = const PlaybackSnapshot(initialized: false);
     _snapCtrl.add(_snap);
-    await p.open(
-      mk.Media(source.uri, start: source.start, end: source.end),
-      // Start normalized tracks only after the filter is attached, so the
-      // first audio samples receive the same processing as the rest.
-      play:
-          autoplay &&
-          !_normalizationEnabled &&
-          !continueInNativePip &&
-          !continueInDetachedPip,
-    );
+    var hasAndroidAudioFocus = true;
+    if (Platform.isAndroid && autoplay) {
+      hasAndroidAudioFocus = await _requestAndroidAudioFocus();
+      if (!hasAndroidAudioFocus) _playbackRequested = false;
+    } else if (Platform.isAndroid) {
+      await _abandonAndroidAudioFocus();
+    }
+    try {
+      await p.open(
+        mk.Media(source.uri, start: source.start, end: source.end),
+        // Start normalized tracks only after the filter is attached, so the
+        // first audio samples receive the same processing as the rest.
+        play:
+            autoplay &&
+            hasAndroidAudioFocus &&
+            !_normalizationEnabled &&
+            !continueInNativePip &&
+            !continueInDetachedPip,
+      );
+    } catch (_) {
+      if (Platform.isAndroid && autoplay) {
+        await _abandonAndroidAudioFocus();
+      }
+      rethrow;
+    }
     await _loadAdjacentSubtitleTracks(p, source.uri);
     // Some native backends treat Media.start as a hint and still report the
     // initial position as zero. PiP relies on this value to start its own
@@ -423,9 +449,13 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       if (platform is mk.NativePlayer) {
         await _applyVolumeNormalization(platform, true);
       }
-      if (autoplay && !continueInDetachedPip) await p.play();
+      if (autoplay && hasAndroidAudioFocus && !continueInDetachedPip) {
+        await p.play();
+      }
     }
-    await _setAndroidBackgroundPlayback(autoplay && p.state.playing);
+    await _setAndroidBackgroundPlayback(
+      autoplay && hasAndroidAudioFocus && p.state.playing,
+    );
     if (_rate != 1.0) await p.setRate(_rate);
     _snap = PlaybackSnapshot(
       position: _toTimelinePosition(p.state.position),
@@ -494,7 +524,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       if (updated != true) {
         _nativePipActive = false;
         _nativePipUsesWebKit = false;
-        if (autoplay) await p.play();
+        if (autoplay) await play();
       }
     }
   }
@@ -829,6 +859,11 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     _lastObservedPosition = _player?.state.position ?? Duration.zero;
     _lastPlaybackProgressAt = DateTime.now();
     _stallRecoveryAttempted = false;
+    if (!await _requestAndroidAudioFocus()) {
+      _playbackRequested = false;
+      await _setAndroidBackgroundPlayback(false);
+      return;
+    }
     if (_nativePipActive) {
       await _nativePipChannel.invokeMethod<void>('setPlaying', true);
       return;
@@ -849,23 +884,32 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   @override
   Future<void> pause() async {
     _playbackRequested = false;
+    // A user pause during a temporary focus loss must win over the later
+    // focus-gain callback; otherwise audio can unexpectedly resume.
+    _resumeAfterAudioFocusGain = false;
     _lastObservedPosition = _player?.state.position ?? Duration.zero;
     _lastPlaybackProgressAt = DateTime.now();
-    if (_nativePipActive) {
-      await _nativePipChannel.invokeMethod<void>('setPlaying', false);
-      return;
+    try {
+      if (_nativePipActive) {
+        await _nativePipChannel.invokeMethod<void>('setPlaying', false);
+        return;
+      }
+      if (_detachedPipActive) {
+        updateDetachedPictureInPicture(
+          position: _snap.position,
+          duration: _snap.duration,
+          isPlaying: false,
+        );
+        await _detachedPipPlaybackHandler?.call(false);
+        return;
+      }
+      await _ensurePlayer().pause();
+      await _setAndroidBackgroundPlayback(false);
+    } finally {
+      // Stop producing audio before handing focus to another app. Releasing
+      // focus first can briefly overlap the next app with this player's tail.
+      await _abandonAndroidAudioFocus();
     }
-    if (_detachedPipActive) {
-      updateDetachedPictureInPicture(
-        position: _snap.position,
-        duration: _snap.duration,
-        isPlaying: false,
-      );
-      await _detachedPipPlaybackHandler?.call(false);
-      return;
-    }
-    await _ensurePlayer().pause();
-    await _setAndroidBackgroundPlayback(false);
   }
 
   Future<void> _setAndroidBackgroundPlayback(bool playing) async {
@@ -879,6 +923,50 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       // Foreground playback remains usable if the optional Android service
       // cannot be started (for example, on an older or restricted device).
     }
+  }
+
+  Future<bool> _requestAndroidAudioFocus() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _androidAudioFocusChannel.invokeMethod<bool>('request') ??
+          true;
+    } catch (_) {
+      // Playback should remain usable if Android focus handling is unavailable.
+      return true;
+    }
+  }
+
+  Future<void> _abandonAndroidAudioFocus() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _androidAudioFocusChannel.invokeMethod<bool>('abandon');
+    } catch (_) {
+      // Playback teardown must not depend on the optional focus channel.
+    }
+  }
+
+  Future<Object?> _handleAndroidAudioFocusCall(MethodCall call) async {
+    if (call.method != 'focusChanged' || !Platform.isAndroid) return null;
+    final change = (call.arguments as num?)?.toInt();
+    if (change == null) return null;
+    const focusGain = 1;
+    const focusLoss = -1;
+    const focusLossTransient = -2;
+    if (change == focusLoss || change == focusLossTransient) {
+      _resumeAfterAudioFocusGain =
+          change == focusLossTransient && _playbackRequested;
+      _playbackRequested = false;
+      await _player?.pause();
+      if (change == focusLoss) {
+        await _setAndroidBackgroundPlayback(false);
+        await _abandonAndroidAudioFocus();
+      }
+    } else if (change == focusGain && _resumeAfterAudioFocusGain) {
+      _resumeAfterAudioFocusGain = false;
+      await play();
+    }
+    // Android applies its built-in ducking for transient duck requests.
+    return null;
   }
 
   @override
@@ -1555,7 +1643,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
             ),
           );
         }
-        if (state['playing'] == true) await _ensurePlayer().play();
+        if (state['playing'] == true) await play();
         break;
       case 'completed':
         _fireCompleted(authoritativeEvent: true);
@@ -1742,7 +1830,9 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
         // App shutdown must still release the normal playback engine.
       }
     }
+    await _player?.pause();
     await _setAndroidBackgroundPlayback(false);
+    await _abandonAndroidAudioFocus();
     for (final s in _subs) {
       await s.cancel();
     }

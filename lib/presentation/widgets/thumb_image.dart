@@ -228,6 +228,32 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
       radius: widget.radius,
       expand: widget.expand,
     );
+    Widget renderGeneratedFile(File file) {
+      final image = Image.file(
+        file,
+        key: ValueKey(_key),
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => fallback,
+      );
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(widget.radius),
+        child: widget.expand
+            ? SizedBox.expand(child: image)
+            : SizedBox(width: widget.size, height: widget.size, child: image),
+      );
+    }
+
+    Widget generatedFallback() {
+      if (f == null) return fallback;
+      return FutureBuilder<File?>(
+        future: f,
+        builder: (_, snapshot) {
+          final file = snapshot.data;
+          return file == null ? fallback : renderGeneratedFile(file);
+        },
+      );
+    }
+
     if (playlistArtworkPath == null && playlistMedia.isNotEmpty) {
       return _playlistCollage(context, playlistMedia);
     }
@@ -237,7 +263,7 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
           ? Image.network(
               imagePath,
               fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => fallback,
+              errorBuilder: (_, _, _) => generatedFallback(),
             )
           : Image.file(
               File(imagePath),
@@ -249,10 +275,10 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
                   return Image.file(
                     File(secondaryImagePath),
                     fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => fallback,
+                    errorBuilder: (_, _, _) => generatedFallback(),
                   );
                 }
-                return fallback;
+                return generatedFallback();
               },
             );
       return ClipRRect(
@@ -272,22 +298,7 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
         if (file == null) {
           return fallback;
         }
-        final img = Image.file(
-          file,
-          key: ValueKey(_key),
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => fallback,
-        );
-        if (widget.expand) {
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(widget.radius),
-            child: SizedBox.expand(child: img),
-          );
-        }
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(widget.radius),
-          child: SizedBox(width: widget.size, height: widget.size, child: img),
-        );
+        return renderGeneratedFile(file);
       },
     );
   }
