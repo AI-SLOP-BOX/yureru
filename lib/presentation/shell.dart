@@ -142,10 +142,13 @@ class _AppShellState extends ConsumerState<AppShell>
     _pipChannel.setMethodCallHandler((call) async {
       if (call.method == 'onSystemPictureInPictureChanged') {
         final active = call.arguments == true;
-        final isMacOS = defaultTargetPlatform == TargetPlatform.macOS;
-        ref.read(pictureInPictureProvider.notifier).state = active && !isMacOS;
+        final usesSystemPipSurface =
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.android;
+        ref.read(pictureInPictureProvider.notifier).state =
+            active && !usesSystemPipSurface;
         ref.read(nativeSystemPictureInPictureProvider.notifier).state =
-            active && isMacOS;
+            active && usesSystemPipSurface;
         return null;
       }
       return null;
@@ -761,13 +764,21 @@ class _AppShellState extends ConsumerState<AppShell>
       });
     });
     final isPictureInPicture = ref.watch(pictureInPictureProvider);
+    final isNativeSystemPictureInPicture = ref.watch(
+      nativeSystemPictureInPictureProvider,
+    );
+    final isAndroidSystemPictureInPicture =
+        defaultTargetPlatform == TargetPlatform.android &&
+        isNativeSystemPictureInPicture;
     final isDetachedDesktopPip =
         isPictureInPicture && supportsDetachedDesktopPip;
     final immersive = ref.watch(immersiveModeProvider);
     final hasMedia = ref.watch(queueProvider.select((q) => q.hasCurrent));
     return Focus(
       autofocus: true,
-      child: isPictureInPicture && !isDetachedDesktopPip
+      child:
+          (isPictureInPicture && !isDetachedDesktopPip) ||
+              isAndroidSystemPictureInPicture
           ? const ShellPictureInPictureView()
           : immersive && hasMedia
           ? const ImmersivePlayerScreen()
