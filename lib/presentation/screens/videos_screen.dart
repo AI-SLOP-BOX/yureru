@@ -1191,6 +1191,9 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
   }) {
     final m = items[i];
     final playing = m.id == currentId;
+    final dragIds = _selectionMode && _selectedMediaIds.contains(m.id)
+        ? _selectedMediaIds.toList(growable: false)
+        : [m.id];
     final row = SizedBox(
       height: _rowExtent(context),
       child: _TrackRow(
@@ -1202,6 +1205,7 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
         selectionMode: _selectionMode,
         selected: _selectedMediaIds.contains(m.id),
         selectedMediaIds: _selectedMediaIds.toList(growable: false),
+        dragIds: dragIds,
         onToggleSelection: () => _toggleSelection(m.id),
         onPlay: () => _playFromHere(ref, ids, i),
         onPlayNext: () {
@@ -1222,25 +1226,10 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
       media: m,
       child: row,
     );
-    final dragIds = _selectionMode && _selectedMediaIds.contains(m.id)
-        ? _selectedMediaIds.toList(growable: false)
-        : [m.id];
     if (reorderable) {
       return KeyedSubtree(key: ValueKey('video-${m.id}'), child: contextualRow);
     }
-    return Draggable<List<String>>(
-      data: dragIds,
-      feedback: Material(
-        color: themeCard(context),
-        borderRadius: BorderRadius.circular(10),
-        elevation: 8,
-        child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Text(displayTitle(m.title), maxLines: 1),
-        ),
-      ),
-      child: contextualRow,
-    );
+    return contextualRow;
   }
 }
 
@@ -1253,6 +1242,7 @@ class _TrackRow extends ConsumerStatefulWidget {
   final bool selectionMode;
   final bool selected;
   final List<String> selectedMediaIds;
+  final List<String> dragIds;
   final VoidCallback onPlay;
   final VoidCallback onPlayNext;
   final VoidCallback onAddToPlaylist;
@@ -1267,6 +1257,7 @@ class _TrackRow extends ConsumerStatefulWidget {
     required this.selectionMode,
     required this.selected,
     required this.selectedMediaIds,
+    required this.dragIds,
     required this.onPlay,
     required this.onPlayNext,
     required this.onAddToPlaylist,
@@ -1291,6 +1282,19 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
         size: 16,
         color: themeTextSub(context).withValues(alpha: 0.72),
       ),
+    ),
+  );
+
+  Widget _titleText(BuildContext context, bool isDark) => Text(
+    displayTitle(widget.media.title),
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: TextStyle(
+      fontSize: 14,
+      fontWeight: widget.playing ? FontWeight.bold : FontWeight.w500,
+      color: widget.playing
+          ? (isDark ? themeAccentHighlight(context) : const Color(0xFF333333))
+          : (isDark ? Colors.white : Colors.black87),
     ),
   );
 
@@ -1453,24 +1457,36 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
                           Row(
                             children: [
                               Expanded(
-                                child: Text(
-                                  displayTitle(widget.media.title),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: widget.playing
-                                        ? FontWeight.bold
-                                        : FontWeight.w500,
-                                    color: widget.playing
-                                        ? (isDark
-                                              ? themeAccentHighlight(context)
-                                              : const Color(0xFF333333))
-                                        : (isDark
-                                              ? Colors.white
-                                              : Colors.black87),
-                                  ),
-                                ),
+                                child: widget.reorderable
+                                    ? _titleText(context, isDark)
+                                    : Align(
+                                        alignment:
+                                            AlignmentDirectional.centerStart,
+                                        // Let a normal vertical gesture scroll
+                                        // the list from the title area. Start
+                                        // a cross-list drag only after an
+                                        // intentional long press.
+                                        child: LongPressDraggable<List<String>>(
+                                          data: widget.dragIds,
+                                          feedback: Material(
+                                            color: themeCard(context),
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
+                                            elevation: 8,
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(10),
+                                              child: Text(
+                                                displayTitle(
+                                                  widget.media.title,
+                                                ),
+                                                maxLines: 1,
+                                              ),
+                                            ),
+                                          ),
+                                          child: _titleText(context, isDark),
+                                        ),
+                                      ),
                               ),
                               if (widget.media.isFavorite)
                                 Padding(
