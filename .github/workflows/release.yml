@@ -191,7 +191,33 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Configure Android release signing
+        env:
+          YURERU_ANDROID_KEYSTORE_BASE64: ${{ secrets.YURERU_ANDROID_KEYSTORE_BASE64 }}
+          YURERU_ANDROID_STORE_PASSWORD: ${{ secrets.YURERU_ANDROID_STORE_PASSWORD }}
+          YURERU_ANDROID_KEY_ALIAS: ${{ secrets.YURERU_ANDROID_KEY_ALIAS }}
+          YURERU_ANDROID_KEY_PASSWORD: ${{ secrets.YURERU_ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in \
+            YURERU_ANDROID_KEYSTORE_BASE64 \
+            YURERU_ANDROID_STORE_PASSWORD \
+            YURERU_ANDROID_KEY_ALIAS \
+            YURERU_ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing GitHub Actions secret: ${name}"
+              exit 1
+            fi
+          done
+          keystore_path="$RUNNER_TEMP/yureru-release.jks"
+          printf '%s' "$YURERU_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+          chmod 600 "$keystore_path"
+          echo "YURERU_ANDROID_KEYSTORE=$keystore_path" >> "$GITHUB_ENV"
+
       - name: Build Android APK
+        env:
+          YURERU_ANDROID_STORE_PASSWORD: ${{ secrets.YURERU_ANDROID_STORE_PASSWORD }}
+          YURERU_ANDROID_KEY_ALIAS: ${{ secrets.YURERU_ANDROID_KEY_ALIAS }}
+          YURERU_ANDROID_KEY_PASSWORD: ${{ secrets.YURERU_ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release
 
       - name: Rename Android APK

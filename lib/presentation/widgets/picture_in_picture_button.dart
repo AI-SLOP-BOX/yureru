@@ -56,7 +56,11 @@ class _PictureInPictureButtonState
   Future<void> _start() async {
     if (_starting) return;
     setState(() => _starting = true);
-    final pipState = ref.read(pictureInPictureProvider.notifier);
+    // PiP swaps this button's widget subtree. Keep an app-lifetime container
+    // for async callbacks that outlive this ConsumerState.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final engine = widget.engine;
+    final pipState = container.read(pictureInPictureProvider.notifier);
     var pipSurfacePrepared = false;
     var pipStarted = false;
     try {
@@ -65,31 +69,28 @@ class _PictureInPictureButtonState
           platform == TargetPlatform.macOS ||
           platform == TargetPlatform.windows ||
           platform == TargetPlatform.linux;
-      final switchesShellToPip = platform == TargetPlatform.android;
       final artworkMode =
-          ref.read(playerViewModeProvider) == PlayerViewMode.image;
-      final videoSize = artworkMode
-          ? null
-          : await widget.engine.readVideoSize();
+          container.read(playerViewModeProvider) == PlayerViewMode.image;
+      final videoSize = artworkMode ? null : await engine.readVideoSize();
       final aspectRatio = artworkMode
           ? 1.0
-          : widget.engine.videoAspectRatio ??
+          : engine.videoAspectRatio ??
                 (videoSize == null
                     ? 16 / 9
                     : videoSize.width / videoSize.height);
-      if (switchesShellToPip || isDesktop) {
+      if (isDesktop) {
         // Switch the in-app surface before creating the detached window,
         // so a stale video frame never flashes while PiP is starting.
         pipState.state = true;
         pipSurfacePrepared = true;
         await WidgetsBinding.instance.endOfFrame;
       }
-      final initialPlayback = await widget.engine.readCurrentSnapshot();
+      final initialPlayback = await engine.readCurrentSnapshot();
       String? artworkPath;
-      final currentMediaId = ref.read(queueProvider).currentId;
+      final currentMediaId = container.read(queueProvider).currentId;
       final currentMedia = currentMediaId == null
           ? null
-          : ref.read(libraryProvider).byId(currentMediaId);
+          : container.read(libraryProvider).byId(currentMediaId);
       final timelineOffsetMs =
           currentMedia?.playbackAnchorMs(artwork: artworkMode) ?? 0;
       final trimEndMs =
@@ -104,7 +105,7 @@ class _PictureInPictureButtonState
           sourcePath = artworkAudioPath;
         } else if (artworkAudioId != null) {
           sourcePath =
-              ref.read(libraryProvider).byId(artworkAudioId)?.localPath ??
+              container.read(libraryProvider).byId(artworkAudioId)?.localPath ??
               sourcePath;
         }
       }
@@ -140,8 +141,8 @@ class _PictureInPictureButtonState
                 'playing': false,
                 'timelineOffsetMs': timelineOffsetMs,
                 'trimEndMs': trimEndMs,
-                'speed': ref.read(queueProvider).speed,
-                'volume': ref.read(volumeProvider),
+                'speed': container.read(queueProvider).speed,
+                'volume': container.read(volumeProvider),
                 'aspectRatio': aspectRatio,
                 'videoWidth': videoSize?.width,
                 'videoHeight': videoSize?.height,
@@ -157,9 +158,9 @@ class _PictureInPictureButtonState
                     traceDetachedPip(
                       'host <- pip pos=$target '
                       'duration=${update['durationMs']} '
-                      'hostPos=${widget.engine.snapshot.position.inMilliseconds} '
-                      'initialized=${widget.engine.snapshot.initialized} '
-                      'playing=${widget.engine.snapshot.isPlaying} '
+                      'hostPos=${engine.snapshot.position.inMilliseconds} '
+                      'initialized=${engine.snapshot.initialized} '
+                      'playing=${engine.snapshot.isPlaying} '
                       'open=${DesktopPipWindowBridge.instance.isOpen}',
                     );
                     if (target == null ||
@@ -172,22 +173,22 @@ class _PictureInPictureButtonState
                     // at 0:00 while its media is opening. Ignore that bootstrap
                     // update instead of replacing the host's real position.
                     if (updateDurationMs <= 0 &&
-                        widget.engine.snapshot.duration > Duration.zero) {
+                        engine.snapshot.duration > Duration.zero) {
                       traceDetachedPip(
                         'ignored empty PiP bootstrap position=$target',
                       );
                       return false;
                     }
-                    widget.engine.updateDetachedPictureInPicture(
+                    engine.updateDetachedPictureInPicture(
                       position: Duration(milliseconds: target),
                       duration: Duration(
                         milliseconds: updateDurationMs > 0
                             ? updateDurationMs
-                            : widget.engine.snapshot.duration.inMilliseconds,
+                            : engine.snapshot.duration.inMilliseconds,
                       ),
                       isPlaying:
                           update['playing'] as bool? ??
-                          widget.engine.snapshot.isPlaying,
+                          engine.snapshot.isPlaying,
                       completed: update['completed'] as bool? ?? false,
                     );
                     if (updateMediaId != null &&
@@ -197,26 +198,27 @@ class _PictureInPictureButtonState
                     }
                     if (update['completed'] == true &&
                         !_detachedCompletionHandled &&
-                        updateMediaId == ref.read(queueProvider).currentId) {
+                        updateMediaId ==
+                            container.read(queueProvider).currentId) {
                       _detachedCompletionHandled = true;
                       // The detached window owns the decoder, so rewinding
                       // the paused host player does nothing here. Compute the
                       // real start first: timeline zero hides the leading
                       // artwork-audio offset, so a negative timeline value is
                       // needed to clamp the source position to zero.
-                      final currentId = ref.read(queueProvider).currentId;
+                      final currentId = container.read(queueProvider).currentId;
                       final media = currentId == null
                           ? null
-                          : ref.read(libraryProvider).byId(currentId);
+                          : container.read(libraryProvider).byId(currentId);
                       final artworkMode =
-                          ref.read(playerViewModeProvider) ==
+                          container.read(playerViewModeProvider) ==
                           PlayerViewMode.image;
                       final offsetMs =
                           media?.playbackAnchorMs(artwork: artworkMode) ?? 0;
                       var restartInPip =
-                          ref.read(queueProvider).repeat == 'one';
+                          container.read(queueProvider).repeat == 'one';
                       if (!restartInPip) {
-                        final ended = widget.engine.onEnded;
+                        final ended = engine.onEnded;
                         if (ended != null) {
                           final result = (ended as dynamic)();
                           if (result is Future<void>) await result;
@@ -226,7 +228,7 @@ class _PictureInPictureButtonState
                         // decoder in that case either. Read repeat again
                         // after the async host completion handler so a mode
                         // change during end-of-track processing takes effect.
-                        final latestQueue = ref.read(queueProvider);
+                        final latestQueue = container.read(queueProvider);
                         restartInPip =
                             latestQueue.repeat == 'all' &&
                             latestQueue.currentId == updateMediaId;
@@ -236,16 +238,12 @@ class _PictureInPictureButtonState
                           Duration(milliseconds: -offsetMs),
                         );
                         await DesktopPipWindowBridge.instance.setPlaying(true);
-                        widget.engine.updateDetachedPictureInPicture(
+                        engine.updateDetachedPictureInPicture(
                           position: Duration.zero,
                           duration: Duration(
                             milliseconds: updateDurationMs > 0
                                 ? updateDurationMs
-                                : widget
-                                      .engine
-                                      .snapshot
-                                      .duration
-                                      .inMilliseconds,
+                                : engine.snapshot.duration.inMilliseconds,
                           ),
                           isPlaying: true,
                         );
@@ -259,56 +257,57 @@ class _PictureInPictureButtonState
                     }
                     return true;
                   case 'togglePlayback':
-                    if (widget.engine.snapshot.isPlaying) {
-                      await widget.engine.pause();
+                    if (engine.snapshot.isPlaying) {
+                      await engine.pause();
                     } else {
-                      await widget.engine.play();
+                      await engine.play();
                     }
-                    return widget.engine.snapshot.isPlaying;
+                    return engine.snapshot.isPlaying;
                   case 'nextVideo':
-                    await ref.read(playbackControllerProvider).playNext();
+                    await container.read(playbackControllerProvider).playNext();
                     return true;
                   case 'seekBy':
                     final delta = (call.arguments as num?)?.toInt() ?? 0;
                     final nextPosition =
-                        widget.engine.snapshot.position +
+                        engine.snapshot.position +
                         Duration(milliseconds: delta);
-                    final maximum = widget.engine.snapshot.duration;
-                    widget.engine.updateDetachedPictureInPicture(
+                    final maximum = engine.snapshot.duration;
+                    engine.updateDetachedPictureInPicture(
                       position: Duration(
                         milliseconds: nextPosition.inMilliseconds
                             .clamp(0, maximum.inMilliseconds)
                             .toInt(),
                       ),
                       duration: maximum,
-                      isPlaying: widget.engine.snapshot.isPlaying,
+                      isPlaying: engine.snapshot.isPlaying,
                     );
                     return true;
                   case 'seekTo':
                     final target = (call.arguments as num?)?.toInt() ?? 0;
-                    widget.engine.updateDetachedPictureInPicture(
+                    engine.updateDetachedPictureInPicture(
                       position: Duration(
                         milliseconds: target
-                            .clamp(
-                              0,
-                              widget.engine.snapshot.duration.inMilliseconds,
-                            )
+                            .clamp(0, engine.snapshot.duration.inMilliseconds)
                             .toInt(),
                       ),
-                      duration: widget.engine.snapshot.duration,
-                      isPlaying: widget.engine.snapshot.isPlaying,
+                      duration: engine.snapshot.duration,
+                      isPlaying: engine.snapshot.isPlaying,
                     );
                     return true;
                   case 'restore':
-                    _acceptDetachedSnapshot(call.arguments);
-                    await _restoreDetached(ref, windowAlreadyClosed: true);
+                    _acceptDetachedSnapshot(engine, call.arguments);
+                    await _restoreDetached(
+                      container,
+                      engine,
+                      windowAlreadyClosed: true,
+                    );
                     return true;
                   case 'closePip':
-                    _acceptDetachedSnapshot(call.arguments);
-                    await _stopDetachedPlayback(ref);
+                    _acceptDetachedSnapshot(engine, call.arguments);
+                    await _stopDetachedPlayback(container, engine);
                     return true;
                   case 'closed':
-                    await _stopDetachedPlayback(ref);
+                    await _stopDetachedPlayback(container, engine);
                     return true;
                   default:
                     return null;
@@ -316,7 +315,7 @@ class _PictureInPictureButtonState
               },
             )
           : await enterPictureInPictureWindow(
-              engine: widget.engine,
+              engine: engine,
               aspectRatio: aspectRatio,
               artworkPath: artworkPath,
             );
@@ -324,37 +323,42 @@ class _PictureInPictureButtonState
       if (started && isDesktop) {
         _detachedMediaId = currentMediaId;
         _detachedCompletionHandled = false;
-        final handoffSnapshot = await widget.engine.readCurrentSnapshot();
+        final handoffSnapshot = await engine.readCurrentSnapshot();
         // The detached window owns playback now. Pause the host decoder before
         // starting PiP so two active decoders do not compete for CPU/GPU time.
-        await widget.engine.pause();
-        final pausedHost = await widget.engine.readCurrentSnapshot();
+        await engine.pause();
+        final pausedHost = await engine.readCurrentSnapshot();
         await DesktopPipWindowBridge.instance.seekTo(pausedHost.position);
-        widget.engine.beginDetachedPictureInPicture();
-        widget.engine.setDetachedPictureInPictureSeekHandler(
+        engine.beginDetachedPictureInPicture();
+        engine.setDetachedPictureInPictureSeekHandler(
           DesktopPipWindowBridge.instance.seekTo,
         );
-        widget.engine.setDetachedPictureInPicturePlaybackHandler(
+        engine.setDetachedPictureInPicturePlaybackHandler(
           DesktopPipWindowBridge.instance.setPlaying,
         );
         pipState.state = true;
         // Keep PiP visible without raising the host window over the user's
         // current app. The detached window is already shown and always-on-top.
-        await widget.engine.setVideoTrackEnabled(false);
+        await engine.setVideoTrackEnabled(false);
         // Detached PiP owns audio while open. Keep the app's preferred
         // volume in volumeProvider and silence only its duplicate player.
-        await widget.engine.setVolume(0);
+        await engine.setVolume(0);
         await DesktopPipWindowBridge.instance.setPlaying(
           handoffSnapshot.isPlaying,
         );
       }
-      if (!started && (switchesShellToPip || isDesktop)) {
+      if (!started && isDesktop) {
         pipState.state = false;
-      } else if (started && platform != TargetPlatform.iOS) {
+      } else if (started &&
+          platform != TargetPlatform.iOS &&
+          platform != TargetPlatform.android) {
+        // Android's Activity callback is the source of truth for system PiP.
+        // Avoid leaving the in-app compact surface active if Android exits
+        // PiP before this asynchronous request completes.
         pipState.state = true;
       }
       if (!started && mounted) {
-        final failure = widget.engine.pictureInPictureFailure;
+        final failure = engine.pictureInPictureFailure;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -379,7 +383,10 @@ class _PictureInPictureButtonState
     try {
       if (supportsDetachedDesktopPip &&
           DesktopPipWindowBridge.instance.isOpen) {
-        await _restoreDetached(ref);
+        await _restoreDetached(
+          ProviderScope.containerOf(context, listen: false),
+          widget.engine,
+        );
         return;
       }
       final nativeSystemPip = ref.read(nativeSystemPictureInPictureProvider);
@@ -396,7 +403,8 @@ class _PictureInPictureButtonState
   }
 
   Future<void> _restoreDetached(
-    WidgetRef ref, {
+    ProviderContainer container,
+    PlaybackEngine engine, {
     bool windowAlreadyClosed = false,
   }) async {
     if (_restoringDetached) return;
@@ -405,7 +413,8 @@ class _PictureInPictureButtonState
     if (mounted && !_starting) setState(() => _starting = true);
     try {
       await _restoreDetachedSession(
-        ref,
+        container,
+        engine,
         windowAlreadyClosed: windowAlreadyClosed,
       );
     } finally {
@@ -416,16 +425,17 @@ class _PictureInPictureButtonState
   }
 
   Future<void> _restoreDetachedSession(
-    WidgetRef ref, {
+    ProviderContainer container,
+    PlaybackEngine engine, {
     required bool windowAlreadyClosed,
   }) async {
-    var restorePosition = widget.engine.snapshot.position;
+    var restorePosition = engine.snapshot.position;
     var shouldResumePlayback =
-        widget.engine.snapshot.isPlaying && !widget.engine.snapshot.completed;
+        engine.snapshot.isPlaying && !engine.snapshot.completed;
     traceDetachedPip(
       'restore requested alreadyClosed=$windowAlreadyClosed '
       'position=${restorePosition.inMilliseconds} '
-      'playing=${widget.engine.snapshot.isPlaying}',
+      'playing=${engine.snapshot.isPlaying}',
     );
     // If the app's PiP button initiated restore, wait for the detached player
     // to release its decoder before touching the host player. The child's
@@ -433,72 +443,75 @@ class _PictureInPictureButtonState
     if (!windowAlreadyClosed) {
       traceDetachedPip('restore closing detached window');
       final exactSnapshot = await DesktopPipWindowBridge.instance.close();
-      _acceptDetachedSnapshot(exactSnapshot);
-      restorePosition = widget.engine.snapshot.position;
+      _acceptDetachedSnapshot(engine, exactSnapshot);
+      restorePosition = engine.snapshot.position;
       shouldResumePlayback =
-          widget.engine.snapshot.isPlaying && !widget.engine.snapshot.completed;
+          engine.snapshot.isPlaying && !engine.snapshot.completed;
       traceDetachedPip('restore detached window closed');
     }
-    if (ref.read(pictureInPictureProvider)) {
-      ref.read(pictureInPictureProvider.notifier).state = false;
+    if (container.read(pictureInPictureProvider)) {
+      container.read(pictureInPictureProvider.notifier).state = false;
       traceDetachedPip('restore waiting for app frame');
       await WidgetsBinding.instance.endOfFrame;
       traceDetachedPip('restore app frame ready');
     }
     try {
       traceDetachedPip('restore rebuilding host decoder');
-      await widget.engine.endDetachedPictureInPicture();
+      await engine.endDetachedPictureInPicture();
       traceDetachedPip('restore host decoder ready');
-      await widget.engine.setVideoTrackEnabled(
-        ref.read(playerViewModeProvider) == PlayerViewMode.media,
+      await engine.setVideoTrackEnabled(
+        container.read(playerViewModeProvider) == PlayerViewMode.media,
       );
       traceDetachedPip('restore video track enabled');
       // Seek only after PiP releases its player and the host video track is
       // active. This is the position the user actually saw in PiP.
       if (restorePosition > Duration.zero) {
-        await widget.engine.seekTo(restorePosition);
+        await engine.seekTo(restorePosition);
         traceDetachedPip('restore seek complete');
       }
       if (shouldResumePlayback) {
-        await widget.engine.play();
+        await engine.play();
         traceDetachedPip('restore playback started');
       } else {
-        await widget.engine.pause();
+        await engine.pause();
         traceDetachedPip('restore playback paused');
       }
-      await widget.engine.setVideoOutputSize();
+      await engine.setVideoOutputSize();
       traceDetachedPip('restore complete');
     } finally {
       // PiP mutes the host player during handoff. Restore the user's chosen
       // level even if seeking or restarting the host decoder throws.
-      await widget.engine.setVolume(ref.read(volumeProvider));
+      await engine.setVolume(container.read(volumeProvider));
       traceDetachedPip('restore volume set');
     }
   }
 
-  Future<void> _stopDetachedPlayback(WidgetRef ref) async {
+  Future<void> _stopDetachedPlayback(
+    ProviderContainer container,
+    PlaybackEngine engine,
+  ) async {
     if (_restoringDetached) return;
     _restoringDetached = true;
     DesktopPipWindowBridge.instance.beginRestore();
     if (mounted && !_starting) setState(() => _starting = true);
     try {
       traceDetachedPip(
-        'stop requested position=${widget.engine.snapshot.position.inMilliseconds}',
+        'stop requested position=${engine.snapshot.position.inMilliseconds}',
       );
-      if (ref.read(pictureInPictureProvider)) {
-        ref.read(pictureInPictureProvider.notifier).state = false;
+      if (container.read(pictureInPictureProvider)) {
+        container.read(pictureInPictureProvider.notifier).state = false;
         await WidgetsBinding.instance.endOfFrame;
       }
       try {
-        await widget.engine.endDetachedPictureInPicture();
-        await widget.engine.setVideoTrackEnabled(
-          ref.read(playerViewModeProvider) == PlayerViewMode.media,
+        await engine.endDetachedPictureInPicture();
+        await engine.setVideoTrackEnabled(
+          container.read(playerViewModeProvider) == PlayerViewMode.media,
         );
-        await widget.engine.pause();
-        await widget.engine.setVideoOutputSize();
+        await engine.pause();
+        await engine.setVideoOutputSize();
         traceDetachedPip('stop complete; playback paused');
       } finally {
-        await widget.engine.setVolume(ref.read(volumeProvider));
+        await engine.setVolume(container.read(volumeProvider));
         traceDetachedPip('stop volume restored');
       }
     } finally {
@@ -508,13 +521,13 @@ class _PictureInPictureButtonState
     }
   }
 
-  void _acceptDetachedSnapshot(Object? value) {
+  void _acceptDetachedSnapshot(PlaybackEngine engine, Object? value) {
     if (value is! Map) return;
     final positionMs = (value['positionMs'] as num?)?.toInt();
     if (positionMs == null) return;
-    final current = widget.engine.snapshot;
+    final current = engine.snapshot;
     final durationMs = (value['durationMs'] as num?)?.toInt() ?? 0;
-    widget.engine.updateDetachedPictureInPicture(
+    engine.updateDetachedPictureInPicture(
       position: Duration(milliseconds: positionMs.clamp(0, 1 << 62)),
       duration: Duration(
         milliseconds: durationMs > 0
