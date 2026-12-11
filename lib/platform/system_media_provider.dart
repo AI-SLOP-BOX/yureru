@@ -21,6 +21,7 @@ final systemMediaSessionProvider = Provider<SystemMediaSession?>((ref) {
   final controller = ref.read(playbackControllerProvider);
   final resolvedArtworkPaths = <String, String?>{};
   final artworkPathJobs = <String, Future<String?>>{};
+  final artworkRetryAfter = <String, DateTime>{};
   var disposed = false;
 
   String artworkKey(MediaItem media) =>
@@ -30,8 +31,7 @@ final systemMediaSessionProvider = Provider<SystemMediaSession?>((ref) {
   Future<String?> existingImage(String? path) async {
     if (path == null || path.isEmpty) return null;
     try {
-      final file = File(path);
-      if (await file.exists() && await file.length() > 0) return path;
+      if (await ThumbnailService.isValidThumbnailPath(path)) return path;
     } catch (_) {}
     return null;
   }
@@ -64,39 +64,60 @@ final systemMediaSessionProvider = Provider<SystemMediaSession?>((ref) {
     var sessionMedia = media;
     if (media != null) {
       final key = artworkKey(media);
+      final retryAt = artworkRetryAfter[key];
+      final retryDue = retryAt == null || !retryAt.isAfter(DateTime.now());
       if (resolvedArtworkPaths.containsKey(key)) {
         final path = resolvedArtworkPaths[key];
-        if (path != null) {
-          sessionMedia =
-              media.viewAvailability == MediaViewAvailability.artworkOnly
-              ? media.copyWith(artworkPath: path)
-              : media.copyWith(thumbnailPath: path);
-        }
+        sessionMedia =
+            media.viewAvailability == MediaViewAvailability.artworkOnly
+            ? media.copyWith(artworkPath: path, thumbnailPath: null)
+            : media.copyWith(thumbnailPath: path, artworkPath: null);
       } else {
-        final job = artworkPathJobs.putIfAbsent(
-          key,
-          () => resolveArtwork(media),
-        );
-        unawaited(
-          job
-              .then((path) {
-                if (disposed) return;
-                resolvedArtworkPaths[key] = path;
-                final latestQueue = ref.read(queueProvider);
-                final latestMedia = ref
-                    .read(libraryProvider)
-                    .byId(latestQueue.currentId ?? '');
-                if (latestMedia != null && artworkKey(latestMedia) == key) {
-                  publish();
-                }
-              })
-              .catchError((Object _) {
-                if (!disposed) resolvedArtworkPaths[key] = null;
-              })
-              .whenComplete(() {
-                artworkPathJobs.remove(key);
-              }),
-        );
+        // Don't publish a stale or missing file path while checking it. The
+        // validated image is published asynchronously when resolution ends.
+        sessionMedia = media.copyWith(artworkPath: null, thumbnailPath: null);
+        if (retryDue) {
+          final job = artworkPathJobs.putIfAbsent(
+            key,
+            () => resolveArtwork(media),
+          );
+          unawaited(
+            job
+                .then((path) {
+                  if (disposed) return;
+                  if (path == null) {
+                    // Temporary file races and decoder failures must not become
+                    // permanent negative cache entries. Retry after a short
+                    // cooldown on the next playback or library update.
+                    artworkRetryAfter[key] = DateTime.now().add(
+                      const Duration(seconds: 5),
+                    );
+                  } else {
+                    resolvedArtworkPaths[key] = path;
+                    artworkRetryAfter.remove(key);
+                  }
+                  final latestQueue = ref.read(queueProvider);
+                  final latestMedia = ref
+                      .read(libraryProvider)
+                      .byId(latestQueue.currentId ?? '');
+                  if (path != null &&
+                      latestMedia != null &&
+                      artworkKey(latestMedia) == key) {
+                    publish();
+                  }
+                })
+                .catchError((Object _) {
+                  if (!disposed) {
+                    artworkRetryAfter[key] = DateTime.now().add(
+                      const Duration(seconds: 5),
+                    );
+                  }
+                })
+                .whenComplete(() {
+                  artworkPathJobs.remove(key);
+                }),
+          );
+        }
       }
     }
     session.update(
@@ -109,6 +130,17 @@ final systemMediaSessionProvider = Provider<SystemMediaSession?>((ref) {
       canPrevious:
           queue.queue.length > 1 && (queue.repeat != 'off' || queue.index > 0),
     );
+  }
+
+  void refreshArtwork() {
+    final id = ref.read(queueProvider).currentId;
+    final media = ref.read(libraryProvider).byId(id ?? '');
+    if (media != null) {
+      final key = artworkKey(media);
+      resolvedArtworkPaths.remove(key);
+      artworkRetryAfter.remove(key);
+    }
+    publish();
   }
 
   session = SystemMediaSession(
@@ -124,10 +156,19 @@ final systemMediaSessionProvider = Provider<SystemMediaSession?>((ref) {
     next: controller.playNext,
     previous: controller.playPrev,
     seek: controller.seekTo,
-    refresh: publish,
+    refresh: refreshArtwork,
   );
   ref.listen(queueProvider, (_, _) => publish());
-  ref.listen(libraryProvider, (_, _) => publish());
+  ref.listen(libraryProvider, (_, next) {
+    final id = ref.read(queueProvider).currentId;
+    final media = next.byId(id ?? '');
+    if (media != null) {
+      final key = artworkKey(media);
+      resolvedArtworkPaths.remove(key);
+      artworkRetryAfter.remove(key);
+    }
+    publish();
+  });
   final subscription = engine.snapshots.listen(
     (_) => publish(),
     onError: (_) {},
