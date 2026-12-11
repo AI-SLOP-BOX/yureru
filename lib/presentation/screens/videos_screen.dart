@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
@@ -1298,6 +1299,38 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
     ),
   );
 
+  Widget _titleDraggable(BuildContext context, bool isDark) {
+    final isDesktop = switch (defaultTargetPlatform) {
+      TargetPlatform.macOS ||
+      TargetPlatform.windows ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
+    final data = widget.dragIds;
+    final feedback = Material(
+      color: themeCard(context),
+      borderRadius: BorderRadius.circular(10),
+      elevation: 8,
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Text(displayTitle(widget.media.title), maxLines: 1),
+      ),
+    );
+    final title = _titleText(context, isDark);
+    if (isDesktop) {
+      return Draggable<List<String>>(
+        data: data,
+        feedback: feedback,
+        child: title,
+      );
+    }
+    return LongPressDraggable<List<String>>(
+      data: data,
+      feedback: feedback,
+      child: title,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1462,30 +1495,10 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
                                     : Align(
                                         alignment:
                                             AlignmentDirectional.centerStart,
-                                        // Let a normal vertical gesture scroll
-                                        // the list from the title area. Start
-                                        // a cross-list drag only after an
-                                        // intentional long press.
-                                        child: LongPressDraggable<List<String>>(
-                                          data: widget.dragIds,
-                                          feedback: Material(
-                                            color: themeCard(context),
-                                            borderRadius: BorderRadius.circular(
-                                              10,
-                                            ),
-                                            elevation: 8,
-                                            child: Padding(
-                                              padding: const EdgeInsets.all(10),
-                                              child: Text(
-                                                displayTitle(
-                                                  widget.media.title,
-                                                ),
-                                                maxLines: 1,
-                                              ),
-                                            ),
-                                          ),
-                                          child: _titleText(context, isDark),
-                                        ),
+                                        // Phones and tablets keep vertical
+                                        // scrolling natural; desktop titles
+                                        // remain immediate drag handles.
+                                        child: _titleDraggable(context, isDark),
                                       ),
                               ),
                               if (widget.media.isFavorite)
