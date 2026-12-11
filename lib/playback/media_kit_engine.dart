@@ -725,7 +725,11 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   }
 
   @override
-  bool get supportsVolumeNormalization => !Platform.isMacOS;
+  // Android's bundled libmpv does not include the dynaudnorm lavfi filter.
+  // Advertising the setting there creates a broken audio filter graph and
+  // logs "Audio filter initialized failed" during playback.
+  bool get supportsVolumeNormalization =>
+      !Platform.isMacOS && !Platform.isAndroid;
 
   @override
   Future<void> setVolumeNormalizationEnabled(bool enabled) async {
