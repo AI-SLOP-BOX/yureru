@@ -221,7 +221,11 @@ class MainActivity : FlutterActivity() {
                 result.success(requestMediaAudioFocusNow())
             }
         } catch (_: Exception) {
-            result.success(false)
+            // A foreground-service launch failure must not mute playback
+            // while the activity is visible. Android permits the foreground
+            // app to request focus directly; background continuation still
+            // depends on the service starting successfully.
+            result.success(requestMediaAudioFocusNow())
         }
     }
 

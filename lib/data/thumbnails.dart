@@ -237,6 +237,13 @@ class ThumbnailService {
     );
   }
 
+  /// Check that a persisted thumbnail is decodable before treating it as a
+  /// completed thumbnail. Files can be present yet truncated after an app
+  /// shutdown, so checking only existence/length can permanently hide them
+  /// from the repair scan.
+  static Future<bool> isValidThumbnailPath(String path) =>
+      _isValidThumbnail(File(path));
+
   static Future<File?> _make({
     required String mediaId,
     required String localPath,
@@ -252,13 +259,22 @@ class ThumbnailService {
       }
       final out = await cacheFileFor(mediaId, highRes: highRes);
       if (await out.exists()) {
-        // Migrate pre-sidecar caches: regenerate once so the best-time
-        // sidecar exists for the preview loop.
+        final validImage = await _isValidThumbnail(out);
+        // A previous app shutdown can leave a truncated cache behind.
+        // Never call it a successful thumbnail without decoding it.
         try {
-          if (highRes || await File('${out.path}.txt').exists()) return out;
-          await out.delete();
+          if (!validImage) {
+            await out.delete();
+            final sidecar = File('${out.path}.txt');
+            if (await sidecar.exists()) await sidecar.delete();
+          } else {
+            // Migrate pre-sidecar caches: regenerate once so the best-time
+            // sidecar exists for the preview loop.
+            if (highRes || await File('${out.path}.txt').exists()) return out;
+            await out.delete();
+          }
         } catch (_) {
-          return out;
+          if (validImage && highRes) return out;
         }
       }
       // Some containers carry poster art as an attached picture stream or
@@ -304,7 +320,28 @@ class ThumbnailService {
         // Native extractors can fail on particular containers and codecs on
         // every platform. FFmpeg Kit is bundled for the supported app targets,
         // so use it as a recovery path instead of leaving a blank thumbnail.
-        if (native != null) return native;
+        if (native != null && await _isValidThumbnail(native)) return native;
+        if (native != null) {
+          try {
+            await native.delete();
+            final sidecar = File('${native.path}.txt');
+            if (await sidecar.exists()) await sidecar.delete();
+          } catch (_) {}
+        }
+        // Android's platform retriever can reject a codec even when mpv can
+        // decode the same video for playback. Try the playback decoder before
+        // the FFmpeg fallback so these items still get a usable poster frame.
+        if (Platform.isAndroid) {
+          final mediaKit = await _generateWithMediaKit(
+            mediaId,
+            localPath,
+            maxWidth,
+            highRes: highRes,
+          );
+          if (mediaKit != null && await _isValidThumbnail(mediaKit)) {
+            return mediaKit;
+          }
+        }
         return _generateWithFfmpeg(
           mediaId,
           localPath,
@@ -471,6 +508,15 @@ class ThumbnailService {
 
   static bool _isWebm(String path) =>
       path.toLowerCase().split('?').first.endsWith('.webm');
+
+  static Future<bool> _isValidThumbnail(File file) async {
+    try {
+      if (!await file.exists() || await file.length() < 4) return false;
+      return img.decodeImage(await file.readAsBytes()) != null;
+    } catch (_) {
+      return false;
+    }
+  }
 
   static Future<File?> _generateWithFfmpeg(
     String mediaId,
