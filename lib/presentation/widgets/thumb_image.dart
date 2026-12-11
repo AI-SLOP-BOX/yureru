@@ -79,7 +79,11 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
   void _pin() {
     final id = widget.mediaId;
     final path = widget.localPath;
-    _key = widget.highRes ? '$id@hi' : id;
+    // List rows can be reused for a different media item at the same index.
+    // FutureBuilder otherwise retains the previous future's snapshot while
+    // the new thumbnail is loading, briefly showing the wrong video's image.
+    // Include the path as well as the id so a replaced source also resets it.
+    _key = '$id|$path|${widget.highRes ? 'hi' : 'lo'}';
     if (id == null || path == null) {
       _future = null;
       _jacketFuture = null;
@@ -246,6 +250,7 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
     Widget generatedFallback() {
       if (f == null) return fallback;
       return FutureBuilder<File?>(
+        key: ValueKey(_key),
         future: f,
         builder: (_, snapshot) {
           final file = snapshot.data;
@@ -292,6 +297,7 @@ class _ThumbImageState extends ConsumerState<ThumbImage> {
       return fallback;
     }
     return FutureBuilder<File?>(
+      key: ValueKey(_key),
       future: widget.forceArtwork ? (_jacketFuture ?? f) : f,
       builder: (c, snap) {
         final file = snap.data;

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -85,6 +86,15 @@ class _AppShellState extends ConsumerState<AppShell>
   final Set<String> _activeExtensionEvents = <String>{};
   bool _lastExtensionPlayingState = false;
   final Map<String, String> _thumbnailGenerationAttempted = <String, String>{};
+  final Map<String, (String, DateTime)> _thumbnailRetryAfter =
+      <String, (String, DateTime)>{};
+  final Map<String, (String, int)> _thumbnailRetryAttempts =
+      <String, (String, int)>{};
+  final Map<String, (int, DateTime, Future<bool>)> _thumbnailValidity =
+      <String, (int, DateTime, Future<bool>)>{};
+  List<MediaItem>? _pendingThumbnailScan;
+  bool _thumbnailScanRunning = false;
+  Timer? _thumbnailRetryTimer;
 
   @override
   void initState() {
@@ -222,6 +232,7 @@ class _AppShellState extends ConsumerState<AppShell>
 
   @override
   void dispose() {
+    _thumbnailRetryTimer?.cancel();
     _thumbnailLibrarySubscription?.close();
     _extensionQueueSubscription?.close();
     _extensionPlaybackSubscription?.cancel();
@@ -281,27 +292,124 @@ class _AppShellState extends ConsumerState<AppShell>
   }
 
   void _scheduleMissingThumbnails(List<MediaItem> media) {
-    final missing = media
-        .where((item) {
+    _pendingThumbnailScan = media;
+    if (_thumbnailScanRunning) return;
+    unawaited(_drainThumbnailScans());
+  }
+
+  Future<void> _drainThumbnailScans() async {
+    if (_thumbnailScanRunning) return;
+    _thumbnailScanRunning = true;
+    try {
+      while (mounted && _pendingThumbnailScan != null) {
+        final media = _pendingThumbnailScan!;
+        _pendingThumbnailScan = null;
+        final missing = <MediaItem>[];
+        for (final item in media) {
           final path = item.localPath;
-          final eligible =
+          final eligibleSource =
               !item.isTemporary &&
               isVideoPath(path) &&
-              item.thumbnailPath == null &&
               !path.startsWith('http://') &&
               !path.startsWith('https://');
-          if (!eligible || _thumbnailGenerationAttempted[item.id] == path) {
-            return false;
+          if (!eligibleSource) continue;
+          final thumbnailPath = item.thumbnailPath;
+          final thumbnailMissing =
+              thumbnailPath == null ||
+              !await _isUsableThumbnailFile(thumbnailPath);
+          if (!thumbnailMissing) {
+            _thumbnailGenerationAttempted.remove(item.id);
+            _thumbnailRetryAfter.remove(item.id);
+            _thumbnailRetryAttempts.remove(item.id);
+            continue;
+          }
+          final previousAttempts = _thumbnailRetryAttempts[item.id];
+          if (previousAttempts != null && previousAttempts.$1 != path) {
+            _thumbnailRetryAttempts.remove(item.id);
+          }
+          final pendingRetry = _thumbnailRetryAfter[item.id];
+          if (pendingRetry != null && pendingRetry.$1 != path) {
+            _thumbnailRetryAfter.remove(item.id);
+          }
+          if (_thumbnailGenerationAttempted[item.id] == path) {
+            continue;
+          }
+          final retry = _thumbnailRetryAfter[item.id];
+          if (retry != null && retry.$1 == path) {
+            if (retry.$2.isAfter(DateTime.now())) continue;
+            _thumbnailRetryAfter.remove(item.id);
           }
           _thumbnailGenerationAttempted[item.id] = path;
-          return true;
-        })
-        .toList(growable: false);
-    if (missing.isNotEmpty) unawaited(_generateMissingThumbnails(missing));
+          missing.add(item);
+        }
+        if (missing.isNotEmpty) await _generateMissingThumbnails(missing);
+        _scheduleThumbnailRetry();
+      }
+    } finally {
+      _thumbnailScanRunning = false;
+      _scheduleThumbnailRetry();
+      if (mounted && _pendingThumbnailScan != null) {
+        unawaited(_drainThumbnailScans());
+      }
+    }
+  }
+
+  Future<bool> _isUsableThumbnailFile(String path) async {
+    try {
+      final stat = await FileStat.stat(path);
+      if (stat.type != FileSystemEntityType.file) {
+        _thumbnailValidity.remove(path);
+        return false;
+      }
+      final cached = _thumbnailValidity[path];
+      if (cached != null &&
+          cached.$1 == stat.size &&
+          cached.$2 == stat.modified) {
+        return await cached.$3;
+      }
+      final validity = ThumbnailService.isValidThumbnailPath(path);
+      _thumbnailValidity[path] = (stat.size, stat.modified, validity);
+      return await validity;
+    } catch (_) {
+      _thumbnailValidity.remove(path);
+      return false;
+    }
+  }
+
+  void _scheduleThumbnailRetry() {
+    _thumbnailRetryTimer?.cancel();
+    if (!mounted || _thumbnailRetryAfter.isEmpty) return;
+    final nextRetry = _thumbnailRetryAfter.values
+        .map((retry) => retry.$2)
+        .reduce((a, b) => a.isBefore(b) ? a : b);
+    final delay = nextRetry.difference(DateTime.now());
+    _thumbnailRetryTimer = Timer(delay.isNegative ? Duration.zero : delay, () {
+      _thumbnailRetryTimer = null;
+      if (!mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        return;
+      }
+      final library = ref.read(libraryProvider);
+      if (library.loaded) _scheduleMissingThumbnails(library.media);
+    });
+  }
+
+  void _recordThumbnailFailure(MediaItem item) {
+    final previous = _thumbnailRetryAttempts[item.id];
+    final attempts = previous != null && previous.$1 == item.localPath
+        ? previous.$2 + 1
+        : 1;
+    _thumbnailRetryAttempts[item.id] = (item.localPath, attempts);
+    final delay = switch (attempts) {
+      1 => const Duration(seconds: 5),
+      2 => const Duration(seconds: 30),
+      _ => const Duration(minutes: 5),
+    };
+    _thumbnailRetryAfter[item.id] = (item.localPath, DateTime.now().add(delay));
+    _scheduleThumbnailRetry();
   }
 
   Future<void> _generateMissingThumbnails(List<MediaItem> media) async {
-    final generatedPaths = <String, String>{};
     for (final item in media) {
       if (!mounted) return;
       try {
@@ -309,27 +417,44 @@ class _AppShellState extends ConsumerState<AppShell>
           mediaId: item.id,
           localPath: item.localPath,
         );
+        if (!mounted) return;
         if (generated != null) {
-          generatedPaths[item.id] = generated.path;
+          if (_thumbnailGenerationAttempted[item.id] == item.localPath) {
+            _thumbnailGenerationAttempted.remove(item.id);
+          }
+          _thumbnailValidity.remove(generated.path);
+          // Publish each finished thumbnail immediately. Deferring all
+          // references until the entire library scan completes makes every
+          // placeholder swap at once, which looks like the videos changed
+          // together. Also avoid attaching a result if the source was edited
+          // while its thumbnail was being generated.
+          final current = ref.read(libraryProvider).byId(item.id);
+          if (current != null && current.localPath == item.localPath) {
+            _thumbnailRetryAfter.remove(item.id);
+            _thumbnailRetryAttempts.remove(item.id);
+          }
+          if (current != null &&
+              current.localPath == item.localPath &&
+              (current.thumbnailPath == null ||
+                  !await _isUsableThumbnailFile(current.thumbnailPath!))) {
+            await ref
+                .read(libraryProvider.notifier)
+                .updateMediaThumbnail(item.id, generated.path);
+          }
         } else if (_thumbnailGenerationAttempted[item.id] == item.localPath) {
-          // Let a later library update retry; thumbnail generation can fail
-          // transiently while a file is being imported or its decoder starts.
+          // Retry transient extractor failures even without another library
+          // event. Backoff prevents unsupported files from spinning.
+          _recordThumbnailFailure(item);
           _thumbnailGenerationAttempted.remove(item.id);
         }
       } catch (_) {
         // A missing, unsupported, or temporarily unavailable file keeps the
         // normal placeholder; one failure must not stop the rest of the scan.
         if (_thumbnailGenerationAttempted[item.id] == item.localPath) {
+          _recordThumbnailFailure(item);
           _thumbnailGenerationAttempted.remove(item.id);
         }
       }
-    }
-    if (mounted && generatedPaths.isNotEmpty) {
-      // Persist the cache references in one write so every library surface
-      // (including metadata and OS media controls) can use the generated art.
-      await ref
-          .read(libraryProvider.notifier)
-          .mergeThumbnailCache(generatedPaths);
     }
   }
 

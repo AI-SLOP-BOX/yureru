@@ -17,6 +17,8 @@ import '../../server/yureru_lan_server.dart';
 import '../i18n.dart';
 import '../widgets/thumb_image.dart';
 
+enum _RemoteTransferOutcome { complete, partial, failed }
+
 final yureruLanServerProvider = Provider<YureruLanServer>((ref) {
   final server = YureruLanServer(
     () => ref.read(libraryProvider),
@@ -147,6 +149,9 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
   List<MediaItem> _remoteMedia = const [];
   final Map<String, String> _remoteFileNames = {};
   final Map<String, Map<String, dynamic>> _remoteMetadata = {};
+  List<Map<String, dynamic>> _remotePlaylists = const [];
+  final Map<String, String> _transferredMediaIdByRemoteId = {};
+  final Set<String> _restoredRemotePlaylistKeys = {};
   List<YureruDiscoveredServer> _discoveredServers = const [];
   String? _accessKey;
   String? _pairingCode;
@@ -158,14 +163,38 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
   bool _serverRunning = false;
   String? _transferringMediaId;
   double? _transferProgress;
+  bool _transferringAll = false;
+  int _bulkTransferDone = 0;
+  int _bulkTransferTotal = 0;
+  int _bulkTransferFailed = 0;
+  int _bulkTransferPartial = 0;
 
   @override
   void initState() {
     super.initState();
     _serverRunning = ref.read(yureruLanServerProvider).isRunning;
+    unawaited(_cleanupAbandonedTransfers());
     unawaited(_loadAccessKey());
     unawaited(_loadLastConnection());
     unawaited(_discoverServers());
+  }
+
+  Future<void> _cleanupAbandonedTransfers() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+      await for (final entity in tempDir.list(followLinks: false)) {
+        if (entity is! File ||
+            !entity.uri.pathSegments.last.startsWith('yureru-transfer-')) {
+          continue;
+        }
+        try {
+          if ((await entity.lastModified()).isBefore(cutoff)) {
+            await entity.delete();
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   @override
@@ -312,6 +341,14 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
       if (decoded is! Map || decoded['media'] is! List) {
         throw const FormatException('Invalid Yureru server response.');
       }
+      final playlists = <Map<String, dynamic>>[
+        if (decoded['playlists'] is List)
+          for (final entry in decoded['playlists'] as List)
+            if (entry is Map &&
+                entry['id'] is String &&
+                entry['name'] is String)
+              Map<String, dynamic>.from(entry),
+      ];
       final media = <MediaItem>[];
       for (final entry in decoded['media'] as List) {
         if (entry is! Map) continue;
@@ -344,6 +381,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
       if (mounted) {
         setState(() {
           _remoteMedia = media;
+          _remotePlaylists = playlists;
           _addressController.text = base.toString().replaceFirst(
             RegExp(r'/$'),
             '',
@@ -374,9 +412,220 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
     unawaited(ref.read(playbackControllerProvider).openCurrent());
   }
 
-  Future<void> _transferRemoteVideo(MediaItem item) async {
+  Future<void> _transferAllRemoteVideos(List<MediaItem> items) async {
+    if (_transferringAll || _transferringMediaId != null || items.isEmpty) {
+      return;
+    }
+    setState(() {
+      _transferringAll = true;
+      _bulkTransferDone = 0;
+      _bulkTransferTotal = items.length;
+      _bulkTransferFailed = 0;
+      _bulkTransferPartial = 0;
+      _error = null;
+    });
+    try {
+      for (final item in items) {
+        if (!mounted) return;
+        final outcome = await _transferRemoteVideo(
+          item,
+          showResult: false,
+          partOfBulk: true,
+        ).catchError((Object _) => _RemoteTransferOutcome.failed);
+        if (mounted) {
+          setState(() {
+            _bulkTransferDone++;
+            if (outcome == _RemoteTransferOutcome.failed) {
+              _bulkTransferFailed++;
+            } else if (outcome == _RemoteTransferOutcome.partial) {
+              _bulkTransferPartial++;
+            }
+          });
+        }
+      }
+      if (mounted) {
+        final failed = _bulkTransferFailed;
+        final restoredPlaylists = await _restoreRemotePlaylists();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              failed == 0 && _bulkTransferPartial == 0
+                  ? ref
+                        .tr('connect_transfer_all_complete')
+                        .replaceAll('{count}', '$_bulkTransferTotal')
+                        .replaceAll('{playlists}', '$restoredPlaylists')
+                  : ref
+                        .tr(
+                          failed > 0 && _bulkTransferPartial > 0
+                              ? 'connect_transfer_all_partial_and_failed'
+                              : failed > 0
+                              ? 'connect_transfer_all_partial'
+                              : 'connect_transfer_all_missing_resources',
+                        )
+                        .replaceAll('{count}', '${_bulkTransferTotal - failed}')
+                        .replaceAll('{failed}', '$failed')
+                        .replaceAll('{partial}', '$_bulkTransferPartial')
+                        .replaceAll('{playlists}', '$restoredPlaylists'),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _transferringAll = false);
+    }
+  }
+
+  Future<void> _confirmTransferAllVideos(List<MediaItem> items) async {
+    if (items.isEmpty || !mounted) return;
+    final knownSizes = items
+        .map((item) => _remoteMetadata[item.id]?['contentSize'])
+        .whereType<num>()
+        .where((size) => size.isFinite && size > 0)
+        .map((size) => size.toInt())
+        .toList();
+    final estimatedBytes = knownSizes.fold<int>(0, (sum, size) => sum + size);
+    final estimatedSize = knownSizes.isEmpty
+        ? ref.tr('connect_transfer_size_unknown')
+        : '${knownSizes.length == items.length ? '' : '≥ '}${ref.tr('connect_transfer_size_about')}${(estimatedBytes / 1000000000).toStringAsFixed(1)} GB';
+    final shouldTransfer = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(ref.tr('connect_transfer_all')),
+        content: Text(
+          ref
+              .tr('connect_transfer_all_confirm')
+              .replaceAll('{count}', '${items.length}')
+              .replaceAll('{size}', estimatedSize),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(ref.tr('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(ref.tr('connect_transfer_start')),
+          ),
+        ],
+      ),
+    );
+    if (shouldTransfer == true && mounted) {
+      await _transferAllRemoteVideos(items);
+    }
+  }
+
+  Future<int> _restoreRemotePlaylists() async {
+    if (_remotePlaylists.isEmpty || _remoteMedia.isEmpty) return 0;
+    final sampleId = _remoteMedia.first.id;
+    final separator = sampleId.lastIndexOf(':');
+    if (separator < 0) return 0;
+    final remotePrefix = sampleId.substring(0, separator);
+    final library = ref.read(libraryProvider.notifier);
+    var restored = 0;
+    for (final remotePlaylist in _remotePlaylists) {
+      final sourceId = remotePlaylist['id'];
+      final name = remotePlaylist['name'];
+      if (sourceId is! String || name is! String) continue;
+      final key = '$remotePrefix:$sourceId';
+      if (_restoredRemotePlaylistKeys.contains(key)) continue;
+      final localIds = <String>[];
+      final rawIds = remotePlaylist['mediaIds'];
+      if (rawIds is List) {
+        for (final rawId in rawIds) {
+          if (rawId is! String) continue;
+          final localId = _transferredMediaIdByRemoteId['$remotePrefix:$rawId'];
+          if (localId != null) localIds.add(localId);
+        }
+      }
+      final existingPlaylist = ref
+          .read(libraryProvider)
+          .playlists
+          .where(
+            (playlist) =>
+                playlist.name == name &&
+                playlist.mediaIds.length == localIds.length &&
+                playlist.mediaIds.indexed.every(
+                  (entry) => entry.$2 == localIds[entry.$1],
+                ),
+          )
+          .firstOrNull;
+      if (existingPlaylist != null) {
+        _restoredRemotePlaylistKeys.add(key);
+        restored++;
+        continue;
+      }
+      final playlist = await library.createPlaylist(name);
+      if (localIds.isNotEmpty) {
+        await library.addMediaToPlaylist(playlist.id, localIds);
+      }
+      _restoredRemotePlaylistKeys.add(key);
+      restored++;
+    }
+    return restored;
+  }
+
+  Future<_RemoteTransferOutcome> _transferRemoteVideo(
+    MediaItem item, {
+    bool showResult = true,
+    bool partOfBulk = false,
+  }) async {
+    if ((_transferringAll && !partOfBulk) || _transferringMediaId != null) {
+      return _RemoteTransferOutcome.failed;
+    }
+    final preferences = await SharedPreferences.getInstance();
+    final transferMapKey = 'connect.transfer.remote_media.v1.${item.id}';
+    final sourceMetadata = _remoteMetadata[item.id];
+    final sourceHash = sourceMetadata?['contentHash'];
+    final sourceSize = sourceMetadata?['contentSize'];
+    final savedLocalId = preferences.getString(transferMapKey);
+    if (savedLocalId != null) {
+      final savedMedia = ref.read(libraryProvider).byId(savedLocalId);
+      if (savedMedia != null) {
+        final matchesSource = sourceHash is String && sourceHash.isNotEmpty
+            ? savedMedia.contentHash == sourceHash
+            : sourceSize is num && sourceSize.isFinite && sourceSize > 0
+            ? savedMedia.contentSize == sourceSize.toInt()
+            : true;
+        try {
+          final savedFile = File(savedMedia.localPath);
+          if (matchesSource &&
+              await savedFile.exists() &&
+              await savedFile.length() > 0) {
+            _transferredMediaIdByRemoteId[item.id] = savedMedia.id;
+            return _RemoteTransferOutcome.complete;
+          }
+        } catch (_) {}
+      }
+      await preferences.remove(transferMapKey);
+    }
+    if (sourceHash is String && sourceHash.isNotEmpty) {
+      final existing = ref
+          .read(libraryProvider)
+          .savedMedia
+          .where((media) => media.contentHash == sourceHash)
+          .firstOrNull;
+      if (existing != null) {
+        _transferredMediaIdByRemoteId[item.id] = existing.id;
+        await preferences.setString(transferMapKey, existing.id);
+        if (mounted && showResult) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                ref
+                    .tr('connect_transfer_duplicate')
+                    .replaceAll('{title}', item.title),
+              ),
+            ),
+          );
+        }
+        return _RemoteTransferOutcome.complete;
+      }
+    }
     final uri = Uri.tryParse(item.localPath);
-    if (uri == null || !uri.hasAuthority) return;
+    if (uri == null || !uri.hasAuthority) {
+      return _RemoteTransferOutcome.failed;
+    }
     final fileName = _remoteFileNames[item.id] ?? '${item.title}.mp4';
     final safeName = fileName.split(RegExp(r'[/\\]')).last;
     final tempDir = await getTemporaryDirectory();
@@ -385,6 +634,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
     );
     String? importedFilePath;
     final downloadedResources = <String, String>{};
+    final failedResources = <String>[];
     var registrationHandled = false;
     if (mounted) {
       setState(() {
@@ -488,23 +738,32 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
               ? '${imported.id}_${kind}_$resourceName'
               : '$mediaBaseName$languageSuffix${languageSuffix.isEmpty && subtitleIndex > 0 ? '.$subtitleIndex' : ''}$extension';
           final destination = File('${directory.path}/$outputName');
-          final resourceRequest = await _httpClient.getUrl(Uri.parse(rawUrl));
-          final resourceResponse = await resourceRequest.close();
-          if (resourceResponse.statusCode != HttpStatus.ok) {
-            throw HttpException(
-              'Could not transfer $kind (HTTP ${resourceResponse.statusCode}).',
-            );
-          }
-          final resourceSink = destination.openWrite();
           try {
-            await for (final chunk in resourceResponse) {
-              resourceSink.add(chunk);
+            final resourceRequest = await _httpClient.getUrl(Uri.parse(rawUrl));
+            final resourceResponse = await resourceRequest.close().timeout(
+              const Duration(seconds: 30),
+            );
+            if (resourceResponse.statusCode != HttpStatus.ok) {
+              throw HttpException(
+                'Could not transfer $kind (HTTP ${resourceResponse.statusCode}).',
+              );
             }
-            await resourceSink.flush();
-          } finally {
-            await resourceSink.close();
+            final resourceSink = destination.openWrite();
+            try {
+              await for (final chunk in resourceResponse) {
+                resourceSink.add(chunk);
+              }
+              await resourceSink.flush();
+            } finally {
+              await resourceSink.close();
+            }
+            downloadedResources[kind] = destination.path;
+          } catch (_) {
+            failedResources.add(kind);
+            try {
+              if (await destination.exists()) await destination.delete();
+            } catch (_) {}
           }
-          downloadedResources[kind] = destination.path;
         }
       }
       var viewAvailability = MediaViewAvailability.both;
@@ -562,6 +821,13 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
         receivedMedia,
       ]);
       registrationHandled = true;
+      final duplicate = mapping[receivedMedia.id] != receivedMedia.id;
+      _transferredMediaIdByRemoteId[item.id] =
+          mapping[receivedMedia.id] ?? receivedMedia.id;
+      await preferences.setString(
+        transferMapKey,
+        _transferredMediaIdByRemoteId[item.id]!,
+      );
       if (mapping[receivedMedia.id] != receivedMedia.id) {
         for (final path in [importedFilePath, ...downloadedResources.values]) {
           if (await File(path).exists()) {
@@ -569,24 +835,28 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
           }
         }
       }
-      if (mounted) {
-        final duplicate = mapping[receivedMedia.id] != receivedMedia.id;
+      if (mounted && showResult) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              ref
-                  .tr(
-                    duplicate
-                        ? 'connect_transfer_duplicate'
-                        : 'connect_transfer_complete',
-                  )
-                  .replaceAll('{title}', item.title),
+              failedResources.isNotEmpty && !duplicate
+                  ? ref
+                        .tr('connect_transfer_partial')
+                        .replaceAll('{title}', item.title)
+                        .replaceAll('{count}', '${failedResources.length}')
+                  : ref
+                        .tr(
+                          duplicate
+                              ? 'connect_transfer_duplicate'
+                              : 'connect_transfer_complete',
+                        )
+                        .replaceAll('{title}', item.title),
             ),
           ),
         );
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && showResult) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('$error')));
@@ -611,6 +881,10 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
         });
       }
     }
+    if (!registrationHandled) return _RemoteTransferOutcome.failed;
+    return failedResources.isEmpty
+        ? _RemoteTransferOutcome.complete
+        : _RemoteTransferOutcome.partial;
   }
 
   @override
@@ -815,6 +1089,47 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
               ref.tr('connect_remote_media'),
               style: Theme.of(context).textTheme.titleLarge,
             ),
+            if (Platform.isAndroid) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: FilledButton.tonalIcon(
+                  onPressed: _transferringAll || _transferringMediaId != null
+                      ? null
+                      : () => _confirmTransferAllVideos(
+                          _remoteMedia
+                              .where(
+                                (item) => isVideoPath(
+                                  _remoteFileNames[item.id] ?? '',
+                                ),
+                              )
+                              .toList(),
+                        ),
+                  icon: _transferringAll
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_for_offline_outlined),
+                  label: Text(
+                    _transferringAll
+                        ? ref
+                              .tr('connect_transfer_progress')
+                              .replaceAll('{done}', '$_bulkTransferDone')
+                              .replaceAll('{total}', '$_bulkTransferTotal')
+                        : ref.tr('connect_transfer_all'),
+                  ),
+                ),
+              ),
+              if (_transferringAll) ...[
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: _bulkTransferTotal == 0
+                      ? null
+                      : _bulkTransferDone / _bulkTransferTotal,
+                ),
+              ],
+            ],
             for (final item in _remoteMedia)
               ListTile(
                 leading: ThumbImage(
@@ -836,7 +1151,8 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
                         isVideoPath(_remoteFileNames[item.id] ?? ''))
                       IconButton(
                         tooltip: ref.tr('connect_transfer_to_device'),
-                        onPressed: _transferringMediaId == item.id
+                        onPressed:
+                            _transferringAll || _transferringMediaId != null
                             ? null
                             : () => _transferRemoteVideo(item),
                         icon: _transferringMediaId == item.id

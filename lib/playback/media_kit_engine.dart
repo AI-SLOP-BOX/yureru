@@ -1807,6 +1807,10 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       controller: _vc!,
       fit: fit,
       controls: mkv.NoVideoControls,
+      // Android background playback is kept alive by the media playback
+      // foreground service. media_kit_video pauses its player on lifecycle
+      // pause by default, which cancels playback as soon as Home is pressed.
+      pauseUponEnteringBackgroundMode: !Platform.isAndroid,
     );
   }
 
