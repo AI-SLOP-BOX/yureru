@@ -1518,55 +1518,62 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
                     const SizedBox(width: 14),
                     // Title & details
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: widget.reorderable
-                                    ? _titleText(context, isDark)
-                                    : Align(
-                                        alignment:
-                                            AlignmentDirectional.centerStart,
-                                        // Phones and tablets keep vertical
-                                        // scrolling natural; desktop titles
-                                        // remain immediate drag handles.
-                                        child: _titleDraggable(context, isDark),
-                                      ),
-                              ),
-                              if (widget.media.isFavorite)
-                                Padding(
-                                  padding: const EdgeInsetsDirectional.only(
-                                    start: 8,
-                                  ),
-                                  child: AppSvgIcon(
-                                    'favorite_filled',
-                                    size: 14,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                  ),
+                      child: TrackContextMenuRegion(
+                        ref: ref,
+                        media: widget.media,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: widget.reorderable
+                                      ? _titleText(context, isDark)
+                                      : Align(
+                                          alignment:
+                                              AlignmentDirectional.centerStart,
+                                          // Phones and tablets keep vertical
+                                          // scrolling natural; desktop titles
+                                          // remain immediate drag handles.
+                                          child: _titleDraggable(
+                                            context,
+                                            isDark,
+                                          ),
+                                        ),
                                 ),
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            widget.media.artist != null &&
-                                    widget.media.artist!.trim().isNotEmpty
-                                ? formatCreatorNames(widget.media.artist)
-                                : (widget.media.origin == 'referenced'
-                                      ? ref.tr('referenced_video')
-                                      : ref.tr('video')),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isDark ? kTextSub : Colors.black54,
+                                if (widget.media.isFavorite)
+                                  Padding(
+                                    padding: const EdgeInsetsDirectional.only(
+                                      start: 8,
+                                    ),
+                                    child: AppSvgIcon(
+                                      'favorite_filled',
+                                      size: 14,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    ),
+                                  ),
+                              ],
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Text(
+                              widget.media.artist != null &&
+                                      widget.media.artist!.trim().isNotEmpty
+                                  ? formatCreatorNames(widget.media.artist)
+                                  : (widget.media.origin == 'referenced'
+                                        ? ref.tr('referenced_video')
+                                        : ref.tr('video')),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: isDark ? kTextSub : Colors.black54,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     if (!compact) ...[

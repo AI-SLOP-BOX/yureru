@@ -867,25 +867,36 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                                         ],
                                       ),
                                     ),
-                                    title: Text(
-                                      displayTitle(m.title),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                    title: TrackContextMenuRegion(
+                                      ref: ref,
+                                      media: m,
+                                      playlistId: pl.id,
+                                      playlistEntryIndex: originalIndex,
+                                      child: Text(
+                                        displayTitle(m.title),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                    subtitle:
-                                        m.artist?.trim().isNotEmpty == true
-                                        ? Text(
-                                            formatCreatorNames(m.artist),
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color: themeTextSub(context),
+                                    subtitle: TrackContextMenuRegion(
+                                      ref: ref,
+                                      media: m,
+                                      playlistId: pl.id,
+                                      playlistEntryIndex: originalIndex,
+                                      child: m.artist?.trim().isNotEmpty == true
+                                          ? Text(
+                                              formatCreatorNames(m.artist),
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: themeTextSub(context),
+                                              ),
+                                            )
+                                          : DurationText(
+                                              mediaId: m.id,
+                                              localPath: m.localPath,
+                                              durationMs: m.durationMs,
                                             ),
-                                          )
-                                        : DurationText(
-                                            mediaId: m.id,
-                                            localPath: m.localPath,
-                                            durationMs: m.durationMs,
-                                          ),
+                                    ),
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
