@@ -810,6 +810,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                               media: m,
                               playlistId: pl.id,
                               playlistEntryIndex: originalIndex,
+                              longPressEnabled: false,
                               child: Container(
                                 decoration: BoxDecoration(
                                   color: m.id == currentId

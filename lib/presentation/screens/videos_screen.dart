@@ -1225,6 +1225,7 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
     final contextualRow = TrackContextMenuRegion(
       ref: ref,
       media: m,
+      longPressEnabled: false,
       child: row,
     );
     if (reorderable) {
@@ -1306,6 +1307,8 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
       TargetPlatform.linux => true,
       _ => false,
     };
+    final title = _titleText(context, isDark);
+    if (!isDesktop) return title;
     final data = widget.dragIds;
     final feedback = Material(
       color: themeCard(context),
@@ -1316,15 +1319,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
         child: Text(displayTitle(widget.media.title), maxLines: 1),
       ),
     );
-    final title = _titleText(context, isDark);
-    if (isDesktop) {
-      return Draggable<List<String>>(
-        data: data,
-        feedback: feedback,
-        child: title,
-      );
-    }
-    return LongPressDraggable<List<String>>(
+    return Draggable<List<String>>(
       data: data,
       feedback: feedback,
       child: title,
