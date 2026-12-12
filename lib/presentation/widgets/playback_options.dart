@@ -20,7 +20,7 @@ class PlaybackShuffleButton extends ConsumerWidget {
     this.buttonHeight = 48,
     this.buttonPadding = const EdgeInsets.all(8),
     this.buttonConstraints,
-    this.dotBottom = 18,
+    this.dotBottom = 30,
     this.onToggle,
   });
   final Color? activeColor;
