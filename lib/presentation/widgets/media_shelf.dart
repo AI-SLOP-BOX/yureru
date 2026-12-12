@@ -140,6 +140,67 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
   bool _hover = false;
   bool _focused = false;
 
+  Widget _draggableTitle(MediaItem media, bool isDark) {
+    final title = Text(
+      displayTitle(media.title),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 13.5,
+        height: 1.25,
+        fontWeight: FontWeight.w600,
+        color: isDark ? kTextPrimary : Colors.black87,
+      ),
+    );
+    final feedback = Material(
+      color: themeCard(context),
+      borderRadius: BorderRadius.circular(10),
+      elevation: 8,
+      child: SizedBox(
+        width: 210,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Row(
+            children: [
+              ThumbImage(
+                seed: media.id,
+                mediaId: media.id,
+                localPath: media.localPath,
+                size: 42,
+                radius: 6,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  displayTitle(media.title),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final isDesktop = switch (defaultTargetPlatform) {
+      TargetPlatform.macOS ||
+      TargetPlatform.windows ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
+    return isDesktop
+        ? Draggable<List<String>>(
+            data: [media.id],
+            feedback: feedback,
+            child: title,
+          )
+        : LongPressDraggable<List<String>>(
+            data: [media.id],
+            feedback: feedback,
+            child: title,
+          );
+  }
+
   @override
   Widget build(BuildContext context) {
     final m = widget.media;
@@ -276,16 +337,9 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
                 ),
               ),
               const SizedBox(height: 8),
-              Text(
-                displayTitle(m.title),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  height: 1.25,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? kTextPrimary : Colors.black87,
-                ),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: _draggableTitle(m, isDark),
               ),
               const SizedBox(height: 2),
               if ((m.artist ?? '').trim().isNotEmpty)
@@ -315,41 +369,7 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
         ),
       ),
     );
-    final draggable = Draggable<List<String>>(
-      data: [m.id],
-      feedback: Material(
-        color: themeCard(context),
-        borderRadius: BorderRadius.circular(10),
-        elevation: 8,
-        child: SizedBox(
-          width: 210,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              children: [
-                ThumbImage(
-                  seed: m.id,
-                  mediaId: m.id,
-                  localPath: m.localPath,
-                  size: 42,
-                  radius: 6,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    displayTitle(m.title),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-      child: card,
-    );
-    if (!widget.enableTrackActions) return draggable;
-    return TrackContextMenuRegion(ref: ref, media: m, child: draggable);
+    if (!widget.enableTrackActions) return card;
+    return TrackContextMenuRegion(ref: ref, media: m, child: card);
   }
 }

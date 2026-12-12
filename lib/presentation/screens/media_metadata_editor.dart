@@ -251,6 +251,11 @@ Future<void> showMediaMetadataEditor(
     bool showVideo = false,
     String? previewId,
   }) async {
+    // Preview setup can be requested by a timing editor during its first
+    // frame. QueueNotifier.start/setRepeat notify Riverpod listeners, so wait
+    // until the current widget build has fully completed before changing the
+    // queue state.
+    await WidgetsBinding.instance.endOfFrame;
     final engine = ref.read(engineProvider);
     final queueNotifier = ref.read(queueProvider.notifier);
     queueBeforeTimingPreview ??= ref

@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yureru/app_state.dart';
@@ -27,8 +30,21 @@ class _FailingSave extends InMemoryLibraryRepository {
 }
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      pathProviderChannel,
+      (_) async => Directory.systemTemp.path,
+    );
+  });
+  tearDown(() {
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      pathProviderChannel,
+      null,
+    );
+  });
 
   test(
     'old and malformed dates load safely; copies can preserve or clear history',

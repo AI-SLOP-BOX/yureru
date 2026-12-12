@@ -263,13 +263,29 @@ class Sidebar extends ConsumerWidget {
             onPressed: () => _newPlaylist(ref.context, ref),
           ),
           const Spacer(),
-          TemporarySpaceDropTarget(
-            child: _RailButton(
-              icon: Icons.space_dashboard_outlined,
-              tooltip: '${ref.tr('temporary_space')} · $temporarySpaceCount',
-              selected: false,
-              onTap: () =>
-                  ref.read(sidebarCollapsedProvider.notifier).state = false,
+          Tooltip(
+            message: '${ref.tr('temporary_space')} · $temporarySpaceCount',
+            child: TemporarySpaceDropTarget(
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () =>
+                      ref.read(sidebarCollapsedProvider.notifier).state = false,
+                  child: SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Icon(
+                      Icons.space_dashboard_outlined,
+                      size: 22,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? kTextSub
+                          : Colors.black54,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 10),
@@ -334,196 +350,173 @@ class _TemporarySpacePanel extends ConsumerWidget {
     }
     final items = entries.map((entry) => entry.media).toList();
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return DragTarget<List<String>>(
-      onWillAcceptWithDetails: (details) => details.data.isNotEmpty,
-      onAcceptWithDetails: (details) {
-        final next = [...ids];
-        for (final id in details.data) {
-          if (library.byId(id) != null) next.add(id);
-        }
-        ref.read(temporarySpaceProvider.notifier).state = next;
-      },
-      builder: (context, candidates, rejected) {
-        final accepting = candidates.isNotEmpty;
-        return Container(
-          height: height,
-          margin: const EdgeInsets.fromLTRB(10, 4, 10, 4),
-          padding: const EdgeInsets.fromLTRB(10, 7, 8, 8),
-          decoration: BoxDecoration(
-            color: accepting
-                ? themeAccent(context).withValues(alpha: 0.16)
-                : dark
-                ? Colors.white.withValues(alpha: 0.045)
-                : Colors.black.withValues(alpha: 0.035),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: accepting ? themeAccent(context) : themeBorder(context),
-              width: accepting ? 1.5 : 1,
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Container(
+      height: height,
+      margin: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+      padding: const EdgeInsets.fromLTRB(10, 7, 8, 8),
+      decoration: BoxDecoration(
+        color: dark
+            ? Colors.white.withValues(alpha: 0.045)
+            : Colors.black.withValues(alpha: 0.035),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: themeBorder(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      onTap: onOpen,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.space_dashboard_outlined,
-                              size: 17,
-                              color: themeTextSub(context),
-                            ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                '${ref.tr('temporary_space')} · ${items.length}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: themeTextPrimary(context),
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+              TemporarySpaceDropTarget(
+                child: SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: Icon(
+                    Icons.space_dashboard_outlined,
+                    size: 17,
+                    color: themeTextSub(context),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: InkWell(
+                  onTap: onOpen,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    child: Text(
+                      '${ref.tr('temporary_space')} · ${items.length}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: themeTextPrimary(context),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
-                  IconButton(
-                    tooltip: ref.tr('clear_temporary_space'),
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 17,
-                    onPressed: ids.isEmpty
-                        ? null
-                        : () =>
-                              ref.read(temporarySpaceProvider.notifier).state =
-                                  const [],
-                    icon: const Icon(Icons.delete_sweep_outlined),
-                  ),
-                ],
-              ),
-              const Divider(height: 5),
-              Expanded(
-                child: items.isEmpty
-                    ? Center(
-                        child: InkWell(
-                          onTap: onOpen,
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: Text(
-                              ref.tr('temporary_space_hint'),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: themeTextSub(context),
-                                fontSize: 11,
-                                height: 1.25,
-                              ),
-                            ),
-                          ),
-                        ),
-                      )
-                    : ListView.builder(
-                        padding: EdgeInsets.zero,
-                        itemCount: items.length,
-                        itemBuilder: (context, index) {
-                          final entry = entries[index];
-                          final media = entry.media;
-                          return SizedBox(
-                            height: 38,
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: InkWell(
-                                    onTap: () => unawaited(
-                                      _play(
-                                        ref,
-                                        items.map((item) => item.id).toList(),
-                                        index,
-                                      ),
-                                    ),
-                                    borderRadius: BorderRadius.circular(6),
-                                    child: Row(
-                                      children: [
-                                        ThumbImage(
-                                          seed: media.id,
-                                          mediaId: media.id,
-                                          localPath: media.localPath,
-                                          size: 30,
-                                          radius: 5,
-                                        ),
-                                        const SizedBox(width: 7),
-                                        Expanded(
-                                          child: Text(
-                                            displayTitle(media.title),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: themeTextPrimary(context),
-                                              fontSize: 11,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                const Spacer(),
-                                IconButton(
-                                  tooltip: ref.tr(
-                                    'remove_from_temporary_space',
-                                  ),
-                                  visualDensity: VisualDensity.compact,
-                                  iconSize: 15,
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 24,
-                                    height: 30,
-                                  ),
-                                  onPressed: () {
-                                    final next = [...ids]
-                                      ..removeAt(entry.sourceIndex);
-                                    ref
-                                            .read(
-                                              temporarySpaceProvider.notifier,
-                                            )
-                                            .state =
-                                        next;
-                                  },
-                                  icon: const Icon(Icons.close_rounded),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-              ),
-              const SizedBox(height: 5),
-              FilledButton.tonalIcon(
-                onPressed: items.isEmpty
-                    ? null
-                    : () => unawaited(
-                        _play(ref, items.map((item) => item.id).toList()),
-                      ),
-                icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                label: Text(ref.tr('play_temporary_space')),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(30),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  textStyle: const TextStyle(fontSize: 11),
                 ),
+              ),
+              IconButton(
+                tooltip: ref.tr('clear_temporary_space'),
+                visualDensity: VisualDensity.compact,
+                iconSize: 17,
+                onPressed: ids.isEmpty
+                    ? null
+                    : () => ref.read(temporarySpaceProvider.notifier).state =
+                          const [],
+                icon: const Icon(Icons.delete_sweep_outlined),
               ),
             ],
           ),
-        );
-      },
+          const Divider(height: 5),
+          Expanded(
+            child: items.isEmpty
+                ? Center(
+                    child: InkWell(
+                      onTap: onOpen,
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Text(
+                          ref.tr('temporary_space_hint'),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: themeTextSub(context),
+                            fontSize: 11,
+                            height: 1.25,
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: EdgeInsets.zero,
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final entry = entries[index];
+                      final media = entry.media;
+                      return SizedBox(
+                        height: 38,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => unawaited(
+                                  _play(
+                                    ref,
+                                    items.map((item) => item.id).toList(),
+                                    index,
+                                  ),
+                                ),
+                                borderRadius: BorderRadius.circular(6),
+                                child: Row(
+                                  children: [
+                                    ThumbImage(
+                                      seed: media.id,
+                                      mediaId: media.id,
+                                      localPath: media.localPath,
+                                      size: 30,
+                                      radius: 5,
+                                    ),
+                                    const SizedBox(width: 7),
+                                    Expanded(
+                                      child: Text(
+                                        displayTitle(media.title),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: themeTextPrimary(context),
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const Spacer(),
+                            IconButton(
+                              tooltip: ref.tr('remove_from_temporary_space'),
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 15,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 24,
+                                height: 30,
+                              ),
+                              onPressed: () {
+                                final next = [...ids]
+                                  ..removeAt(entry.sourceIndex);
+                                ref
+                                        .read(temporarySpaceProvider.notifier)
+                                        .state =
+                                    next;
+                              },
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          const SizedBox(height: 5),
+          FilledButton.tonalIcon(
+            onPressed: items.isEmpty
+                ? null
+                : () => unawaited(
+                    _play(ref, items.map((item) => item.id).toList()),
+                  ),
+            icon: const Icon(Icons.play_arrow_rounded, size: 17),
+            label: Text(ref.tr('play_temporary_space')),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(30),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              textStyle: const TextStyle(fontSize: 11),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
