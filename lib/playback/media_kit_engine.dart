@@ -51,6 +51,8 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   String? _selectedSubtitleTrackId;
   void Function()? _onEnded;
   bool _completedFired = false;
+  bool _openingSource = false;
+  Timer? _androidBackgroundStopTimer;
   bool _nativePipActive = false;
   bool _nativePipUsesWebKit = false;
   String? _pictureInPictureFailure;
@@ -276,16 +278,18 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
         // Keep the foreground service alive during a temporary focus loss.
         // Android 15+ requires a foreground service (or a top activity) to
         // request focus again when the interrupted playback resumes.
-        unawaited(
-          _setAndroidBackgroundPlayback(playing || _resumeAfterAudioFocusGain),
-        );
+        _updateAndroidBackgroundPlayback(playing);
       }),
     );
     _subs.add(
       p.stream.completed.listen((done) {
         // The detached PiP decoder is the active clock and completion source
         // while it is open. Ignore the muted host decoder's independent EOS.
-        if (done == true && !_detachedPipActive) _fireCompleted();
+        if (done == true && !_detachedPipActive && !_openingSource) {
+          // MPV's EOF event is authoritative even when Android's background
+          // position stream has stopped updating a little before the end.
+          _fireCompleted(authoritativeEvent: true);
+        }
       }),
     );
     return p;
@@ -321,7 +325,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   }
 
   void _fireCompleted({bool authoritativeEvent = false}) {
-    if (_completedFired) return;
+    if (_completedFired || _openingSource) return;
     final player = _player;
     final playerDuration = player == null
         ? Duration.zero
@@ -367,6 +371,8 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
 
   @override
   Future<void> load(PlaybackSource source, {bool autoplay = true}) async {
+    _androidBackgroundStopTimer?.cancel();
+    _androidBackgroundStopTimer = null;
     final continueInNativePip = _nativePipActive;
     final continueInDetachedPip = _detachedPipActive;
     _resumeAfterAudioFocusGain = false;
@@ -418,6 +424,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     } else if (Platform.isAndroid) {
       await _abandonAndroidAudioFocus();
     }
+    _openingSource = true;
     try {
       await p.open(
         mk.Media(source.uri, start: source.start, end: source.end),
@@ -435,6 +442,8 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
         await _abandonAndroidAudioFocus();
       }
       rethrow;
+    } finally {
+      _openingSource = false;
     }
     await _loadAdjacentSubtitleTracks(p, source.uri);
     // Some native backends treat Media.start as a hint and still report the
@@ -865,7 +874,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     _stallRecoveryAttempted = false;
     if (!await _requestAndroidAudioFocus()) {
       _playbackRequested = false;
-      await _setAndroidBackgroundPlayback(false);
+      await _stopAndroidBackgroundPlayback();
       return;
     }
     if (_nativePipActive) {
@@ -908,7 +917,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
         return;
       }
       await _ensurePlayer().pause();
-      await _setAndroidBackgroundPlayback(false);
+      await _stopAndroidBackgroundPlayback();
     } finally {
       // Stop producing audio before handing focus to another app. Releasing
       // focus first can briefly overlap the next app with this player's tail.
@@ -927,6 +936,41 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       // Foreground playback remains usable if the optional Android service
       // cannot be started (for example, on an older or restricted device).
     }
+  }
+
+  Future<void> _stopAndroidBackgroundPlayback() async {
+    _androidBackgroundStopTimer?.cancel();
+    _androidBackgroundStopTimer = null;
+    await _setAndroidBackgroundPlayback(false);
+  }
+
+  void _updateAndroidBackgroundPlayback(bool playing) {
+    if (!Platform.isAndroid) return;
+    _androidBackgroundStopTimer?.cancel();
+    _androidBackgroundStopTimer = null;
+    if (playing || _playbackRequested || _resumeAfterAudioFocusGain) {
+      unawaited(_setAndroidBackgroundPlayback(true));
+      return;
+    }
+    // At EOF the playback request is cleared before the controller decides
+    // whether to open another queue item or stop at the end. Let that
+    // decision own the service transition; a queued track must inherit the
+    // existing foreground service without a stop/start gap.
+    if (_completedFired) return;
+
+    // MPV reports playing=false just before completed=true at EOF. Keep the
+    // Android foreground service alive through that event and the queue's
+    // next-track load; stopping it immediately can prevent background restart.
+    _androidBackgroundStopTimer = Timer(const Duration(seconds: 3), () {
+      _androidBackgroundStopTimer = null;
+      if (_snap.isPlaying ||
+          _resumeAfterAudioFocusGain ||
+          _completedFired ||
+          _openingSource) {
+        return;
+      }
+      unawaited(_setAndroidBackgroundPlayback(false));
+    });
   }
 
   Future<bool> _requestAndroidAudioFocus() async {
@@ -962,7 +1006,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       _playbackRequested = false;
       await _player?.pause();
       if (change == focusLoss) {
-        await _setAndroidBackgroundPlayback(false);
+        await _stopAndroidBackgroundPlayback();
         await _abandonAndroidAudioFocus();
       }
     } else if (change == focusGain && _resumeAfterAudioFocusGain) {
@@ -1839,7 +1883,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       }
     }
     await _player?.pause();
-    await _setAndroidBackgroundPlayback(false);
+    await _stopAndroidBackgroundPlayback();
     await _abandonAndroidAudioFocus();
     for (final s in _subs) {
       await s.cancel();
