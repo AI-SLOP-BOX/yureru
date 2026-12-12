@@ -943,14 +943,14 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                                                       index: i,
                                                       child: const AppSvgIcon(
                                                         'playlist_reorder',
-                                                        size: 14,
+                                                        size: 10,
                                                       ),
                                                     )
                                                   : ReorderableDragStartListener(
                                                       index: i,
                                                       child: const AppSvgIcon(
                                                         'playlist_reorder',
-                                                        size: 14,
+                                                        size: 10,
                                                       ),
                                                     ),
                                             ),

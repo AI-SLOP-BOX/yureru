@@ -10,6 +10,7 @@ import '../../playback/playback_engine.dart';
 import '../i18n.dart';
 import '../theme.dart';
 import 'semantics_safe_slider.dart';
+import 'video_scrub_preview.dart';
 
 /// Floating OSC Seekbar with exact time bubble popup hovering over the mouse position
 class FloatingTimeline extends ConsumerStatefulWidget {
@@ -623,8 +624,16 @@ class PlayerSpeedButton extends StatelessWidget {
 class MobileTimeline extends StatefulWidget {
   final PlaybackEngine engine;
   final PlaybackController ctl;
+  final VideoScrubPreviewController? preview;
+  final String? previewSource;
 
-  const MobileTimeline({super.key, required this.engine, required this.ctl});
+  const MobileTimeline({
+    super.key,
+    required this.engine,
+    required this.ctl,
+    this.preview,
+    this.previewSource,
+  });
 
   @override
   State<MobileTimeline> createState() => _MobileTimelineState();
@@ -688,15 +697,31 @@ class _MobileTimelineState extends State<MobileTimeline> {
                   _isDragging = true;
                   _draggedMs = v;
                 });
+                final source = widget.previewSource;
+                if (source != null) {
+                  unawaited(
+                    widget.preview?.begin(
+                      source,
+                      Duration(milliseconds: v.round()),
+                    ),
+                  );
+                }
               },
               onChanged: (v) {
                 setState(() {
                   _draggedMs = v;
                 });
+                widget.preview?.update(Duration(milliseconds: v.round()));
               },
               onChangeEnd: (v) async {
                 _draggedMs = v;
-                await widget.ctl.seekTo(Duration(milliseconds: v.toInt()));
+                try {
+                  await widget.ctl.seekTo(
+                    Duration(milliseconds: v.toInt()),
+                  );
+                } finally {
+                  widget.preview?.finish();
+                }
                 if (mounted) {
                   setState(() {
                     _isDragging = false;

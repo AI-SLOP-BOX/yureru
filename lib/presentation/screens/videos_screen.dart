@@ -1281,7 +1281,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
     child: Center(
       child: AppSvgIcon(
         'playlist_reorder',
-        size: 14,
+        size: 10,
         color: themeTextSub(context).withValues(alpha: 0.72),
       ),
     ),
