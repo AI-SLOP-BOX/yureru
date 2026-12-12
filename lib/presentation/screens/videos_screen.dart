@@ -1276,12 +1276,12 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
   bool _hover = false;
 
   Widget _reorderHandle(BuildContext context) => SizedBox(
-    width: 44,
-    height: 44,
+    width: 31,
+    height: 31,
     child: Center(
       child: AppSvgIcon(
         'playlist_reorder',
-        size: 10,
+        size: 7,
         color: themeTextSub(context).withValues(alpha: 0.72),
       ),
     ),

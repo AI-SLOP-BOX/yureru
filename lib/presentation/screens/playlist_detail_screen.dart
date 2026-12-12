@@ -936,21 +936,21 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                                           Tooltip(
                                             message: ref.tr('drag_to_reorder'),
                                             child: SizedBox(
-                                              width: 52,
-                                              height: 52,
+                                              width: 36,
+                                              height: 36,
                                               child: screenWidth < 560
                                                   ? ReorderableDelayedDragStartListener(
                                                       index: i,
                                                       child: const AppSvgIcon(
                                                         'playlist_reorder',
-                                                        size: 10,
+                                                        size: 7,
                                                       ),
                                                     )
                                                   : ReorderableDragStartListener(
                                                       index: i,
                                                       child: const AppSvgIcon(
                                                         'playlist_reorder',
-                                                        size: 10,
+                                                        size: 7,
                                                       ),
                                                     ),
                                             ),
