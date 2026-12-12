@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -676,6 +677,67 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                               1;
                           final originalIndex = sourceIndices[i];
                           final selectionKey = '$originalIndex';
+                          final isDesktop = switch (defaultTargetPlatform) {
+                            TargetPlatform.macOS ||
+                            TargetPlatform.windows ||
+                            TargetPlatform.linux => true,
+                            _ => false,
+                          };
+                          final playlistThumbnail = ThumbImage(
+                            seed: m.id,
+                            mediaId: m.id,
+                            localPath: m.localPath,
+                            imageContext: MediaImageContext.playlist,
+                            playlistId: pl.id,
+                            size: 48,
+                          );
+                          final dragFeedback = Material(
+                            color: themeCard(context),
+                            borderRadius: BorderRadius.circular(10),
+                            elevation: 8,
+                            child: Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox(
+                                    width: 40,
+                                    height: 40,
+                                    child: ThumbImage(
+                                      seed: m.id,
+                                      mediaId: m.id,
+                                      localPath: m.localPath,
+                                      imageContext: MediaImageContext.playlist,
+                                      playlistId: pl.id,
+                                      size: 40,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 220,
+                                    ),
+                                    child: Text(
+                                      displayTitle(m.title),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                          final draggableThumbnail = isDesktop
+                              ? Draggable<List<String>>(
+                                  data: [m.id],
+                                  feedback: dragFeedback,
+                                  child: playlistThumbnail,
+                                )
+                              : LongPressDraggable<List<String>>(
+                                  data: [m.id],
+                                  feedback: dragFeedback,
+                                  child: playlistThumbnail,
+                                );
                           void playFromHere() {
                             showPlayerView(ref);
                             ref
@@ -800,15 +862,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                                             ),
                                           ),
                                           const SizedBox(width: 8),
-                                          ThumbImage(
-                                            seed: m.id,
-                                            mediaId: m.id,
-                                            localPath: m.localPath,
-                                            imageContext:
-                                                MediaImageContext.playlist,
-                                            playlistId: pl.id,
-                                            size: 48,
-                                          ),
+                                          draggableThumbnail,
                                         ],
                                       ),
                                     ),
@@ -877,14 +931,14 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                                                       index: i,
                                                       child: const AppSvgIcon(
                                                         'playlist_reorder',
-                                                        size: 18,
+                                                        size: 14,
                                                       ),
                                                     )
                                                   : ReorderableDragStartListener(
                                                       index: i,
                                                       child: const AppSvgIcon(
                                                         'playlist_reorder',
-                                                        size: 18,
+                                                        size: 14,
                                                       ),
                                                     ),
                                             ),

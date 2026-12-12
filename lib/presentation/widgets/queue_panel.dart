@@ -119,7 +119,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
         child: AppSvgIcon(
           'playlist_reorder',
-          size: 20,
+          size: 14,
           color: color.withValues(alpha: 0.75),
         ),
       ),

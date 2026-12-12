@@ -1280,7 +1280,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
     child: Center(
       child: AppSvgIcon(
         'playlist_reorder',
-        size: 16,
+        size: 14,
         color: themeTextSub(context).withValues(alpha: 0.72),
       ),
     ),
@@ -1371,23 +1371,63 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
             ),
           ),
         );
-        final draggableThumbnail = widget.reorderable
-            ? Draggable<List<String>>(
-                data: widget.selectionMode && widget.selected
-                    ? widget.selectedMediaIds
-                    : [widget.media.id],
-                feedback: Material(
-                  color: themeCard(context),
-                  borderRadius: BorderRadius.circular(8),
-                  elevation: 8,
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(displayTitle(widget.media.title), maxLines: 1),
+        final dragData = widget.selectionMode && widget.selected
+            ? widget.selectedMediaIds
+            : [widget.media.id];
+        final dragFeedback = Material(
+          color: themeCard(context),
+          borderRadius: BorderRadius.circular(8),
+          elevation: 8,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: SizedBox(
+                    width: compact ? 44 : 54,
+                    height: compact ? 44 : 34,
+                    child: ThumbImage(
+                      seed: widget.media.title,
+                      mediaId: widget.media.id,
+                      localPath: widget.media.localPath,
+                      imageContext: MediaImageContext.home,
+                    ),
                   ),
                 ),
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: Text(
+                    displayTitle(widget.media.title),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        final isDesktop = switch (defaultTargetPlatform) {
+          TargetPlatform.macOS ||
+          TargetPlatform.windows ||
+          TargetPlatform.linux => true,
+          _ => false,
+        };
+        // Thumbnails are always available as a drag handle. Touch devices
+        // require a long press so ordinary vertical scrolling stays natural.
+        final draggableThumbnail = isDesktop
+            ? Draggable<List<String>>(
+                data: dragData,
+                feedback: dragFeedback,
                 child: thumbnail,
               )
-            : thumbnail;
+            : LongPressDraggable<List<String>>(
+                data: dragData,
+                feedback: dragFeedback,
+                child: thumbnail,
+              );
         return MouseRegion(
           onEnter: (_) => setState(() => _hover = true),
           onExit: (_) => setState(() => _hover = false),
