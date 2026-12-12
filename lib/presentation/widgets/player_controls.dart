@@ -716,9 +716,7 @@ class _MobileTimelineState extends State<MobileTimeline> {
               onChangeEnd: (v) async {
                 _draggedMs = v;
                 try {
-                  await widget.ctl.seekTo(
-                    Duration(milliseconds: v.toInt()),
-                  );
+                  await widget.ctl.seekTo(Duration(milliseconds: v.toInt()));
                 } finally {
                   widget.preview?.finish();
                 }
