@@ -1225,6 +1225,7 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
     final contextualRow = TrackContextMenuRegion(
       ref: ref,
       media: m,
+      longPressEnabled: false,
       child: row,
     );
     if (reorderable) {
@@ -1275,12 +1276,12 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
   bool _hover = false;
 
   Widget _reorderHandle(BuildContext context) => SizedBox(
-    width: 44,
-    height: 44,
+    width: 31,
+    height: 31,
     child: Center(
       child: AppSvgIcon(
         'playlist_reorder',
-        size: 16,
+        size: 7,
         color: themeTextSub(context).withValues(alpha: 0.72),
       ),
     ),
@@ -1306,6 +1307,8 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
       TargetPlatform.linux => true,
       _ => false,
     };
+    final title = _titleText(context, isDark);
+    if (!isDesktop) return title;
     final data = widget.dragIds;
     final feedback = Material(
       color: themeCard(context),
@@ -1316,15 +1319,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
         child: Text(displayTitle(widget.media.title), maxLines: 1),
       ),
     );
-    final title = _titleText(context, isDark);
-    if (isDesktop) {
-      return Draggable<List<String>>(
-        data: data,
-        feedback: feedback,
-        child: title,
-      );
-    }
-    return LongPressDraggable<List<String>>(
+    return Draggable<List<String>>(
       data: data,
       feedback: feedback,
       child: title,
@@ -1371,23 +1366,63 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
             ),
           ),
         );
-        final draggableThumbnail = widget.reorderable
-            ? Draggable<List<String>>(
-                data: widget.selectionMode && widget.selected
-                    ? widget.selectedMediaIds
-                    : [widget.media.id],
-                feedback: Material(
-                  color: themeCard(context),
-                  borderRadius: BorderRadius.circular(8),
-                  elevation: 8,
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(displayTitle(widget.media.title), maxLines: 1),
+        final dragData = widget.selectionMode && widget.selected
+            ? widget.selectedMediaIds
+            : [widget.media.id];
+        final dragFeedback = Material(
+          color: themeCard(context),
+          borderRadius: BorderRadius.circular(8),
+          elevation: 8,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: SizedBox(
+                    width: compact ? 44 : 54,
+                    height: compact ? 44 : 34,
+                    child: ThumbImage(
+                      seed: widget.media.title,
+                      mediaId: widget.media.id,
+                      localPath: widget.media.localPath,
+                      imageContext: MediaImageContext.home,
+                    ),
                   ),
                 ),
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: Text(
+                    displayTitle(widget.media.title),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        final isDesktop = switch (defaultTargetPlatform) {
+          TargetPlatform.macOS ||
+          TargetPlatform.windows ||
+          TargetPlatform.linux => true,
+          _ => false,
+        };
+        // Thumbnails are always available as a drag handle. Touch devices
+        // require a long press so ordinary vertical scrolling stays natural.
+        final draggableThumbnail = isDesktop
+            ? Draggable<List<String>>(
+                data: dragData,
+                feedback: dragFeedback,
                 child: thumbnail,
               )
-            : thumbnail;
+            : LongPressDraggable<List<String>>(
+                data: dragData,
+                feedback: dragFeedback,
+                child: thumbnail,
+              );
         return MouseRegion(
           onEnter: (_) => setState(() => _hover = true),
           onExit: (_) => setState(() => _hover = false),
@@ -1483,55 +1518,62 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
                     const SizedBox(width: 14),
                     // Title & details
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: widget.reorderable
-                                    ? _titleText(context, isDark)
-                                    : Align(
-                                        alignment:
-                                            AlignmentDirectional.centerStart,
-                                        // Phones and tablets keep vertical
-                                        // scrolling natural; desktop titles
-                                        // remain immediate drag handles.
-                                        child: _titleDraggable(context, isDark),
-                                      ),
-                              ),
-                              if (widget.media.isFavorite)
-                                Padding(
-                                  padding: const EdgeInsetsDirectional.only(
-                                    start: 8,
-                                  ),
-                                  child: AppSvgIcon(
-                                    'favorite_filled',
-                                    size: 14,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                  ),
+                      child: TrackContextMenuRegion(
+                        ref: ref,
+                        media: widget.media,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: widget.reorderable
+                                      ? _titleText(context, isDark)
+                                      : Align(
+                                          alignment:
+                                              AlignmentDirectional.centerStart,
+                                          // Phones and tablets keep vertical
+                                          // scrolling natural; desktop titles
+                                          // remain immediate drag handles.
+                                          child: _titleDraggable(
+                                            context,
+                                            isDark,
+                                          ),
+                                        ),
                                 ),
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            widget.media.artist != null &&
-                                    widget.media.artist!.trim().isNotEmpty
-                                ? formatCreatorNames(widget.media.artist)
-                                : (widget.media.origin == 'referenced'
-                                      ? ref.tr('referenced_video')
-                                      : ref.tr('video')),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isDark ? kTextSub : Colors.black54,
+                                if (widget.media.isFavorite)
+                                  Padding(
+                                    padding: const EdgeInsetsDirectional.only(
+                                      start: 8,
+                                    ),
+                                    child: AppSvgIcon(
+                                      'favorite_filled',
+                                      size: 14,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    ),
+                                  ),
+                              ],
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Text(
+                              widget.media.artist != null &&
+                                      widget.media.artist!.trim().isNotEmpty
+                                  ? formatCreatorNames(widget.media.artist)
+                                  : (widget.media.origin == 'referenced'
+                                        ? ref.tr('referenced_video')
+                                        : ref.tr('video')),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: isDark ? kTextSub : Colors.black54,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     if (!compact) ...[

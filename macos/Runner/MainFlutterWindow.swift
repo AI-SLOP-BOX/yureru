@@ -797,13 +797,15 @@ class MainFlutterWindow: NSWindow {
     let expectedPath = URL(fileURLWithPath: path).standardizedFileURL.path
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = false
+    // Playback recovery must grant access to the containing folder. If the
+    // user chooses only the current file, the next queue item has no
+    // bookmark and playback asks again at every video boundary.
     panel.canChooseDirectories = true
-    panel.canChooseFiles = true
+    panel.canChooseFiles = false
     panel.treatsFilePackagesAsDirectories = false
     panel.directoryURL = URL(fileURLWithPath: expectedPath).deletingLastPathComponent()
-    panel.nameFieldStringValue = URL(fileURLWithPath: expectedPath).lastPathComponent
-    panel.message = "動画へのアクセスを許可するため、対象動画または動画が入ったフォルダを選択してください"
-    panel.prompt = "アクセスを許可"
+    panel.message = "動画へのアクセスを許可するため、動画が入ったフォルダを選択してください"
+    panel.prompt = "フォルダを許可"
     let complete: (NSApplication.ModalResponse) -> Void = { [weak self] response in
       guard response == .OK, let selected = panel.url, let self else {
         result(false)
@@ -812,7 +814,7 @@ class MainFlutterWindow: NSWindow {
       let selectedPath = selected.standardizedFileURL.path
       let selectedFolder = selected.hasDirectoryPath &&
         expectedPath.hasPrefix(selectedPath.hasSuffix("/") ? selectedPath : selectedPath + "/")
-      guard selectedPath == expectedPath || selectedFolder else {
+      guard selectedFolder else {
         result(false)
         return
       }

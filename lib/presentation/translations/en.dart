@@ -60,6 +60,23 @@ const Map<String, String> enBase = {
   'connect_transfer_to_device': 'Save video to this Android device',
   'connect_transfer_complete': 'Saved {title} to this device.',
   'connect_transfer_duplicate': '{title} is already in the library.',
+  'connect_transfer_all': 'Save all videos to this device',
+  'connect_transfer_all_confirm':
+      'Save {count} videos ({size}) and their available lyrics, subtitles, and artwork one by one. Check free storage and use Wi-Fi.',
+  'connect_transfer_size_unknown': 'size unknown',
+  'connect_transfer_size_about': 'about ',
+  'connect_transfer_start': 'Start saving',
+  'connect_transfer_progress': 'Saving {done}/{total}',
+  'connect_transfer_all_complete':
+      'Saved {count} videos and {playlists} playlists.',
+  'connect_transfer_all_partial':
+      'Saved {count} videos; {failed} failed. Restored {playlists} playlists.',
+  'connect_transfer_all_partial_and_failed':
+      'Saved {count} videos; {partial} had missing related files and {failed} failed. Restored {playlists} playlists.',
+  'connect_transfer_all_missing_resources':
+      'Saved {count} videos, but some related files were missing for {partial} videos. Restored {playlists} playlists.',
+  'connect_transfer_partial':
+      'Saved {title}, but {count} related files could not be transferred.',
   'relink_missing_media': 'Relink missing media',
   'relink_missing_media_desc': 'Find video or audio files that were moved',
   'no_missing_media': 'No missing media was found',

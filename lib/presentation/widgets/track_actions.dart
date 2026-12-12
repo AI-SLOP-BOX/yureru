@@ -86,6 +86,7 @@ class TrackContextMenuRegion extends StatelessWidget {
     required this.ref,
     required this.media,
     required this.child,
+    this.longPressEnabled = true,
     this.playlistId,
     this.playlistEntryIndex,
   });
@@ -93,6 +94,7 @@ class TrackContextMenuRegion extends StatelessWidget {
   final WidgetRef ref;
   final MediaItem? media;
   final Widget child;
+  final bool longPressEnabled;
   final String? playlistId;
   final int? playlistEntryIndex;
 
@@ -100,7 +102,9 @@ class TrackContextMenuRegion extends StatelessWidget {
   Widget build(BuildContext context) => GestureDetector(
     behavior: HitTestBehavior.translucent,
     onSecondaryTapUp: (details) => _show(context, details.globalPosition),
-    onLongPressStart: (details) => _show(context, details.globalPosition),
+    onLongPressStart: longPressEnabled
+        ? (details) => _show(context, details.globalPosition)
+        : null,
     child: child,
   );
 

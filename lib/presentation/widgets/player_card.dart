@@ -1256,8 +1256,10 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                                                     ),
                                                             ),
                                                           ),
-                                                        if (hasValidVideoAspectRatio &&
-                                                            !pipActive)
+                                                        if (!pipActive &&
+                                                            mode ==
+                                                                PlayerViewMode
+                                                                    .media)
                                                           VideoScrubPreviewSurface(
                                                             preview:
                                                                 _videoScrubPreview,
@@ -3392,7 +3394,16 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 14,
                                 ),
-                                child: MobileTimeline(engine: engine, ctl: ctl),
+                                child: MobileTimeline(
+                                  engine: engine,
+                                  ctl: ctl,
+                                  preview: useVideoOverlay
+                                      ? _videoScrubPreview
+                                      : null,
+                                  previewSource: useVideoOverlay
+                                      ? media.localPath
+                                      : null,
+                                ),
                               ),
                             ),
                           ),

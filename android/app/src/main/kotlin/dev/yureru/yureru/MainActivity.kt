@@ -8,11 +8,14 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ResultReceiver
 import android.util.Rational
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterActivity
@@ -209,23 +212,42 @@ class MainActivity : FlutterActivity() {
             this,
             PlaybackForegroundService::class.java,
         ).setAction(PlaybackForegroundService.ACTION_START)
+        val responseSent = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        fun respondWithAudioFocus() {
+            if (responseSent.compareAndSet(false, true)) {
+                result.success(requestMediaAudioFocusNow())
+            }
+        }
+        val foregroundReady = object : ResultReceiver(mainHandler) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                if (resultCode == PlaybackForegroundService.RESULT_FOREGROUND_READY) {
+                    respondWithAudioFocus()
+                }
+            }
+        }
+        serviceIntent.putExtra(
+            PlaybackForegroundService.EXTRA_FOREGROUND_READY_RECEIVER,
+            foregroundReady,
+        )
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(serviceIntent)
             } else {
                 startService(serviceIntent)
             }
-            // Let the service enter the foreground before Android 15 checks
-            // whether this background request is allowed to take audio focus.
-            Handler(Looper.getMainLooper()).post {
-                result.success(requestMediaAudioFocusNow())
-            }
+            // Android 15 gates background audio focus on the foreground
+            // service actually entering the foreground. Wait for the service
+            // to confirm startForeground() instead of racing it with a posted
+            // main-thread callback. Fall back after a bounded wait so visible
+            // playback can still request focus if service startup is broken.
+            mainHandler.postDelayed({ respondWithAudioFocus() }, 3_000L)
         } catch (_: Exception) {
             // A foreground-service launch failure must not mute playback
             // while the activity is visible. Android permits the foreground
             // app to request focus directly; background continuation still
             // depends on the service starting successfully.
-            result.success(requestMediaAudioFocusNow())
+            respondWithAudioFocus()
         }
     }
 

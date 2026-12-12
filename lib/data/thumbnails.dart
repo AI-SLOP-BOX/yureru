@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_session.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
@@ -535,7 +536,7 @@ class ThumbnailService {
         final label = seconds.toString().replaceAll('.', '_');
         final frame = File('${scratch.path}/frame-$label.jpg');
         try {
-          final session = await FFmpegKit.executeWithArguments([
+          final session = await _executeFfmpegWithTimeout([
             '-v',
             'error',
             '-y',
@@ -550,7 +551,7 @@ class ThumbnailService {
             '-q:v',
             '3',
             frame.path,
-          ]).timeout(const Duration(seconds: 12));
+          ], const Duration(seconds: 12));
           if (!ReturnCode.isSuccess(await session.getReturnCode()) ||
               !await frame.exists()) {
             continue;
@@ -577,6 +578,37 @@ class ThumbnailService {
       try {
         await scratch.delete(recursive: true);
       } catch (_) {}
+    }
+  }
+
+  /// Run one bounded FFmpeg operation and make the timeout bound real.
+  /// `Future.timeout` around the synchronous execute call only abandons the
+  /// Dart future; native FFmpeg keeps decoding in the background. That lets
+  /// retries exceed [_maxConcurrent] and can leave a worker writing into a
+  /// scratch directory after it has been removed. Cancel the exact session,
+  /// then wait for its completion callback before allowing the caller to
+  /// release its throttle slot or clean up files.
+  static Future<FFmpegSession> _executeFfmpegWithTimeout(
+    List<String> arguments,
+    Duration timeout,
+  ) async {
+    final completed = Completer<FFmpegSession>();
+    final session = await FFmpegKit.executeWithArgumentsAsync(arguments, (
+      finished,
+    ) {
+      if (!completed.isCompleted) completed.complete(finished);
+    });
+
+    try {
+      return await completed.future.timeout(timeout);
+    } on TimeoutException {
+      try {
+        await session.cancel();
+      } catch (_) {
+        // Still wait for native completion so no worker is orphaned.
+      }
+      await completed.future;
+      rethrow;
     }
   }
 

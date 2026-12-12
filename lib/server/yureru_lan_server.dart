@@ -197,7 +197,9 @@ class YureruLanServer {
                   .take(500),
             ],
           'media': [
-            for (final item in media.take(200)) _mediaJson(item, request.uri),
+            ...await Future.wait(
+              media.take(200).map((item) => _mediaJson(item, request.uri)),
+            ),
           ],
         });
         return;
@@ -226,8 +228,9 @@ class YureruLanServer {
         final library = _library();
         await _json(request, {
           'media': [
-            for (final item in library.savedMedia)
-              _mediaJson(item, request.uri),
+            ...await Future.wait(
+              library.savedMedia.map((item) => _mediaJson(item, request.uri)),
+            ),
           ],
           'playlists': [
             for (final playlist in library.playlists)
@@ -302,7 +305,18 @@ class YureruLanServer {
     }
   }
 
-  Map<String, Object?> _mediaJson(MediaItem item, Uri requestUri) {
+  Future<Map<String, Object?>> _mediaJson(
+    MediaItem item,
+    Uri requestUri,
+  ) async {
+    var contentSize = item.contentSize;
+    if (contentSize == null &&
+        !item.localPath.startsWith('http://') &&
+        !item.localPath.startsWith('https://')) {
+      try {
+        contentSize = await File(item.localPath).length();
+      } catch (_) {}
+    }
     final base = Uri(
       scheme: requestUri.scheme,
       host: requestUri.host,
@@ -360,6 +374,8 @@ class YureruLanServer {
       'trackNumber': item.trackNumber,
       'discNumber': item.discNumber,
       'durationMs': item.durationMs,
+      'contentHash': item.contentHash,
+      'contentSize': contentSize,
       'viewAvailability': item.viewAvailability.name,
       'lyricsEditingFinalized': item.lyricsEditingFinalized,
       'lyricsOffsetMs': item.lyricsOffsetMs,

@@ -117,6 +117,7 @@ class VideoImporter {
       [path],
       copyIntoApp: true,
       skipSourcePaths: const {},
+      moveSourceFiles: true,
     );
     if (imported.isEmpty) return null;
     return imported.first.copyWith(sourcePath: null);
@@ -231,6 +232,7 @@ class VideoImporter {
     required Set<String> skipSourcePaths,
     String? artistOverride,
     void Function(int done, int total)? onProgress,
+    bool moveSourceFiles = false,
   }) async {
     onProgress?.call(0, 0);
     final files = <String>[];
@@ -271,7 +273,17 @@ class VideoImporter {
           if (!await lib.exists()) await lib.create(recursive: true);
           dest =
               '${lib.path}/${DateTime.now().microsecondsSinceEpoch}_${i}_$name';
-          await File(src).copy(dest);
+          if (moveSourceFiles) {
+            try {
+              await File(src).rename(dest);
+            } on FileSystemException {
+              // Cache and documents can be separate volumes on some devices.
+              // Fall back to copying when an atomic move is unavailable.
+              await File(src).copy(dest);
+            }
+          } else {
+            await File(src).copy(dest);
+          }
         } catch (e) {
           // One bad file must not abort the whole batch or orphan copies.
           continue;
@@ -303,7 +315,7 @@ class VideoImporter {
         contentSize: contentSize,
       );
       final embeddedCover = await extractEmbeddedCover(
-        path: src,
+        path: dest,
         mediaId: item.id,
         streamIndex: tags.coverStreamIndex,
       );

@@ -116,10 +116,10 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
     final child = MouseRegion(
       cursor: SystemMouseCursors.grab,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
         child: AppSvgIcon(
           'playlist_reorder',
-          size: 20,
+          size: 7,
           color: color.withValues(alpha: 0.75),
         ),
       ),

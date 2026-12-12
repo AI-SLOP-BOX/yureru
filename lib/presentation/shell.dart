@@ -422,9 +422,6 @@ class _AppShellState extends ConsumerState<AppShell>
         );
         if (!mounted) return;
         if (generated != null) {
-          if (_thumbnailGenerationAttempted[item.id] == item.localPath) {
-            _thumbnailGenerationAttempted.remove(item.id);
-          }
           _thumbnailValidity.remove(generated.path);
           // Publish each finished thumbnail immediately. Deferring all
           // references until the entire library scan completes makes every
@@ -433,16 +430,26 @@ class _AppShellState extends ConsumerState<AppShell>
           // while its thumbnail was being generated.
           final current = ref.read(libraryProvider).byId(item.id);
           if (current != null && current.localPath == item.localPath) {
+            if (current.thumbnailPath == null ||
+                !await _isUsableThumbnailFile(current.thumbnailPath!)) {
+              // Keep the attempt marked until the library reference is saved.
+              // If persistence fails, the catch below schedules a retry; if
+              // it succeeds, the next library scan observes the valid file.
+              await ref
+                  .read(libraryProvider.notifier)
+                  .updateMediaThumbnail(item.id, generated.path);
+            }
             _thumbnailRetryAfter.remove(item.id);
             _thumbnailRetryAttempts.remove(item.id);
+            if (ref.read(queueProvider).currentId == item.id) {
+              // A regenerated cache can reuse the same filename, so its
+              // persisted MediaItem reference may not change. Refresh the OS
+              // media notification explicitly so it reopens the new image.
+              ref.read(systemMediaSessionProvider)?.refresh();
+            }
           }
-          if (current != null &&
-              current.localPath == item.localPath &&
-              (current.thumbnailPath == null ||
-                  !await _isUsableThumbnailFile(current.thumbnailPath!))) {
-            await ref
-                .read(libraryProvider.notifier)
-                .updateMediaThumbnail(item.id, generated.path);
+          if (_thumbnailGenerationAttempted[item.id] == item.localPath) {
+            _thumbnailGenerationAttempted.remove(item.id);
           }
         } else if (_thumbnailGenerationAttempted[item.id] == item.localPath) {
           // Retry transient extractor failures even without another library

@@ -54,6 +54,21 @@ const Map<String, String> jaBase = {
   'connect_transfer_to_device': 'Androidに動画を保存',
   'connect_transfer_complete': '{title}をこの端末に保存しました。',
   'connect_transfer_duplicate': '{title}はすでにライブラリにあります。',
+  'connect_transfer_all': '動画をすべてこの端末に保存',
+  'connect_transfer_all_confirm':
+      '動画{count}本（{size}）と登録済みの歌詞・字幕・画像を順番に保存します。必要な空き容量とWi-Fi接続を確認してください。',
+  'connect_transfer_size_unknown': 'サイズ不明',
+  'connect_transfer_size_about': '約',
+  'connect_transfer_start': '保存を開始',
+  'connect_transfer_progress': '保存中 {done}/{total}',
+  'connect_transfer_all_complete': '動画{count}本と再生リスト{playlists}件の保存が完了しました。',
+  'connect_transfer_all_partial':
+      '{count}本を保存、{failed}本は失敗しました。再生リスト{playlists}件も復元しました。',
+  'connect_transfer_all_partial_and_failed':
+      '{count}本を保存、うち{partial}本は付属データ不足。{failed}本は失敗しました。再生リスト{playlists}件も復元しました。',
+  'connect_transfer_all_missing_resources':
+      '{count}本の動画を保存しましたが、{partial}本で付属データの一部を取得できませんでした。再生リスト{playlists}件も復元しました。',
+  'connect_transfer_partial': '{title}は保存しましたが、付属データ{count}件を取得できませんでした。',
   'relink_missing_media': '見つからないメディアを再リンク',
   'relink_missing_media_desc': '移動した動画・音声ファイルを見つけ直します',
   'no_missing_media': '見つからないメディアはありません',

@@ -21,6 +21,7 @@ class VideoScrubPreviewController extends ChangeNotifier {
   int _generation = 0;
   bool _active = false;
   bool _seeking = false;
+  int _seekRequestGeneration = 0;
   bool _frameReady = false;
   bool _nativePrepared = false;
   Uint8List? _nativeFrame;
@@ -191,6 +192,7 @@ class VideoScrubPreviewController extends ChangeNotifier {
       generation == _generation && identical(_player, player);
 
   void _scheduleSeek(Duration position, {bool immediate = false}) {
+    _seekRequestGeneration++;
     if (_usesNativeMacPreview) {
       _position = position;
       _nativePendingPosition = position;
@@ -245,12 +247,14 @@ class VideoScrubPreviewController extends ChangeNotifier {
     }
     _pendingPosition = null;
     _seeking = true;
+    final requestGeneration = _seekRequestGeneration;
     try {
       await player.seekTo(position);
-      if (identical(_player, player)) {
-        // Show the first decoded frame even when newer scrub positions are
-        // already queued. Waiting for the queue to become empty hides the
-        // preview for the entire drag gesture.
+      if (identical(_player, player) &&
+          requestGeneration == _seekRequestGeneration) {
+        // Never flash an old Android decoder result after the finger has
+        // already moved to a newer position. The queued seek will publish
+        // the latest frame as soon as this decoder operation completes.
         if (_active) _frameReady = true;
         notifyListeners();
       }
