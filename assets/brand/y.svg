@@ -9,6 +9,7 @@
     </linearGradient>
   </defs>
   <path
+    transform="translate(-110 -120)"
     d="M334 348
        C356 325 393 327 417 357
        L570 548
