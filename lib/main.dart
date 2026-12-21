@@ -1,8 +1,10 @@
 import 'dart:io';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
 import 'app_state.dart';
@@ -29,6 +31,11 @@ Future<void> main(List<String> args) async {
   traceDetachedPip('engine initializing media kit');
   MediaKit.ensureInitialized();
   traceDetachedPip('engine media kit initialized');
+  if (Platform.isAndroid) {
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+    ]);
+  }
   if (childWindowArguments != null) {
     traceDetachedPip('engine starting detached PiP window');
     await runDetachedPipWindow(childWindowArguments);
@@ -41,6 +48,19 @@ class YureruApp extends ConsumerWidget {
   const YureruApp({super.key});
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (Platform.isAndroid) {
+      ref.listen<bool>(immersiveModeProvider, (_, immersive) {
+        SystemChrome.setPreferredOrientations(
+          immersive
+              ? const [
+                  DeviceOrientation.portraitUp,
+                  DeviceOrientation.landscapeLeft,
+                  DeviceOrientation.landscapeRight,
+                ]
+              : const [DeviceOrientation.portraitUp],
+        );
+      });
+    }
     final activeLocale = ref.watch(activeLocaleProvider);
     final isRtl = ref.watch(isRtlProvider);
     final currentThemeMode = ref.watch(themeModeProvider);
@@ -49,6 +69,9 @@ class YureruApp extends ConsumerWidget {
     return MaterialApp(
       title: 'Yureru',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const MaterialScrollBehavior().copyWith(
+        dragDevices: PointerDeviceKind.values.toSet(),
+      ),
       locale: activeLocale,
       theme: yureruLightTheme(
         accentColor: Color(appearance.accent),
