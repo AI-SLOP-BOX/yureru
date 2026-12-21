@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app_state.dart';
@@ -44,9 +45,14 @@ class QueuePanel extends ConsumerStatefulWidget {
 class _QueuePanelState extends ConsumerState<QueuePanel> {
   static const double _queueRowExtent = 68;
   final ScrollController _scrollController = ScrollController();
+  final TextEditingController _queueSearchController = TextEditingController();
   String? _lastCurrentId;
+  int? _lastCurrentQueueIndex;
+  List<String>? _lastQueueOrder;
   String? _editingLyricsMediaId;
   String? _lyricsViewedFromMediaId;
+  double _headerSwipeDistance = 0;
+  bool _queueSearchOpen = false;
 
   void _removeQueueItem(int queueIndex) {
     final removesCurrent = ref.read(queueProvider).index == queueIndex;
@@ -124,20 +130,40 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
         ),
       ),
     );
-    return compact
-        ? ReorderableDelayedDragStartListener(index: index, child: child)
-        : ReorderableDragStartListener(index: index, child: child);
+    if (!compact) {
+      return ReorderableDragStartListener(index: index, child: child);
+    }
+
+    var verticalSwipeDistance = 0.0;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragStart: (_) => verticalSwipeDistance = 0,
+      onVerticalDragUpdate: (details) {
+        verticalSwipeDistance += details.delta.dy;
+      },
+      onVerticalDragEnd: (_) {
+        if (verticalSwipeDistance.abs() < 10) return;
+        final targetIndex = index + (verticalSwipeDistance < 0 ? -1 : 1);
+        ref.read(queueProvider.notifier).move(index, targetIndex);
+      },
+      child: SizedBox(width: 36, height: 44, child: Center(child: child)),
+    );
   }
 
   @override
   void dispose() {
     _scrollController.dispose();
+    _queueSearchController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final q = ref.watch(queueProvider);
+    // Keep queue behavior aligned with the shell's 1000px narrow-layout
+    // breakpoint so touch tablets still get current-item tracking and the
+    // compact queue's generous end padding.
+    final compactQueue = MediaQuery.sizeOf(context).width < 1000;
     final lib = ref.watch(libraryProvider);
     final engine = ref.watch(engineProvider);
     final currentMedia = lib.byId(q.currentId ?? '');
@@ -151,7 +177,18 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
     }
     final editingLyrics =
         q.currentId != null && _editingLyricsMediaId == q.currentId;
-    final displayIndices = List<int>.generate(q.queue.length, (index) => index);
+    final queueSearchQuery = _queueSearchController.text.trim().toLowerCase();
+    final displayIndices = List<int>.generate(q.queue.length, (index) => index)
+        .where((index) {
+          if (queueSearchQuery.isEmpty) return true;
+          final item = lib.byId(q.queue[index]);
+          if (item == null) return false;
+          return item.title.toLowerCase().contains(queueSearchQuery) ||
+              formatCreatorNames(
+                item.artist,
+              ).toLowerCase().contains(queueSearchQuery);
+        })
+        .toList();
     final occurrenceByQueueIndex = <int, int>{};
     final occurrences = <String, int>{};
     for (var index = 0; index < q.queue.length; index++) {
@@ -163,8 +200,17 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
     final queueIndexWidth = (displayIndices.length.toString().length * 10.0)
         .clamp(22.0, 54.0)
         .toDouble();
-    if (q.hasCurrent && q.currentId != _lastCurrentId) {
+    final queueOrderUnchanged = identical(_lastQueueOrder, q.queue);
+    final currentTrackChanged = q.hasCurrent && q.currentId != _lastCurrentId;
+    final currentQueuePositionChanged =
+        q.hasCurrent &&
+        queueOrderUnchanged &&
+        q.index != _lastCurrentQueueIndex;
+    if (q.hasCurrent) {
       _lastCurrentId = q.currentId;
+      _lastCurrentQueueIndex = q.index;
+    }
+    if (currentTrackChanged) {
       if (lyricsPreference == QueueLyricsPreference.automatic) {
         // In automatic mode, try lyrics for each newly selected item. The
         // LyricsPanel reports an empty source and returns to the queue when
@@ -183,6 +229,21 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
       // Auto-scrolling to q.index on every track change moved the active row
       // to the top of the panel, which looked like the queue had reset.
     }
+    if (compactQueue && (currentTrackChanged || currentQueuePositionChanged)) {
+      final targetIndex = q.index;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) return;
+        final latest = ref.read(queueProvider);
+        if (!latest.hasCurrent || latest.index != targetIndex) return;
+        final visibleIndex = displayIndices.indexOf(targetIndex);
+        if (visibleIndex < 0) return;
+        final targetOffset = visibleIndex * _queueRowExtent;
+        _scrollController.jumpTo(
+          targetOffset.clamp(0.0, _scrollController.position.maxScrollExtent),
+        );
+      });
+    }
+    _lastQueueOrder = q.queue;
     return SizedBox(
       width: widget.width,
       child: FrostedPanel(
@@ -210,6 +271,17 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: widget.onToggleExpanded,
+                    onVerticalDragStart: (_) => _headerSwipeDistance = 0,
+                    onVerticalDragUpdate: (details) {
+                      _headerSwipeDistance += details.delta.dy;
+                    },
+                    onVerticalDragEnd: (_) {
+                      if (_headerSwipeDistance < -16) {
+                        widget.onToggleExpanded?.call();
+                      } else if (_headerSwipeDistance > 16) {
+                        widget.onClose?.call();
+                      }
+                    },
                     child: SizedBox(
                       height: 26,
                       width: double.infinity,
@@ -291,30 +363,74 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
                   child: Row(
                     children: [
-                      QueueLyricsTabs(
-                        showLyrics: showLyrics,
-                        queueCount: q.queue.length,
-                        showLyricsTab: showLyricsTab,
-                        showQueueTab: !editingLyrics,
-                        onQueue: () {
-                          _lyricsViewedFromMediaId = null;
-                          ref
-                                  .read(queueLyricsPreferenceProvider.notifier)
-                                  .state =
-                              QueueLyricsPreference.queue;
-                          ref.read(lyricsPanelProvider.notifier).state = false;
-                          ref.read(queueVisibleProvider.notifier).state = true;
-                        },
-                        onLyrics: () {
-                          _lyricsViewedFromMediaId = currentMedia?.id;
-                          ref
-                                  .read(queueLyricsPreferenceProvider.notifier)
-                                  .state =
-                              QueueLyricsPreference.lyrics;
-                          ref.read(queueVisibleProvider.notifier).state = true;
-                          ref.read(lyricsPanelProvider.notifier).state = true;
-                        },
-                      ),
+                      if (_queueSearchOpen && compactQueue)
+                        Expanded(
+                          child: TextField(
+                            controller: _queueSearchController,
+                            autofocus: true,
+                            onChanged: (_) => setState(() {}),
+                            textInputAction: TextInputAction.search,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: ref.tr('search_queue'),
+                              prefixIcon: const Icon(Icons.search_rounded),
+                              prefixIconConstraints: const BoxConstraints(
+                                minWidth: 38,
+                                minHeight: 38,
+                              ),
+                              border: InputBorder.none,
+                            ),
+                          ),
+                        )
+                      else
+                        QueueLyricsTabs(
+                          showLyrics: showLyrics,
+                          queueCount: q.queue.length,
+                          showLyricsTab: showLyricsTab,
+                          showQueueTab: !editingLyrics,
+                          onQueue: () {
+                            _lyricsViewedFromMediaId = null;
+                            ref
+                                .read(queueLyricsPreferenceProvider.notifier)
+                                .state = QueueLyricsPreference
+                                .queue;
+                            ref.read(lyricsPanelProvider.notifier).state =
+                                false;
+                            ref.read(queueVisibleProvider.notifier).state =
+                                true;
+                          },
+                          onLyrics: () {
+                            _lyricsViewedFromMediaId = currentMedia?.id;
+                            ref
+                                .read(queueLyricsPreferenceProvider.notifier)
+                                .state = QueueLyricsPreference
+                                .lyrics;
+                            ref.read(queueVisibleProvider.notifier).state =
+                                true;
+                            ref.read(lyricsPanelProvider.notifier).state = true;
+                          },
+                        ),
+                      if (compactQueue && !editingLyrics)
+                        IconButton(
+                          key: const ValueKey('queue-search-button'),
+                          tooltip: ref.tr(
+                            _queueSearchOpen ? 'close' : 'search_queue',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () {
+                            setState(() {
+                              _queueSearchOpen = !_queueSearchOpen;
+                              if (!_queueSearchOpen) {
+                                _queueSearchController.clear();
+                              }
+                            });
+                          },
+                          icon: Icon(
+                            _queueSearchOpen
+                                ? Icons.close_rounded
+                                : Icons.search_rounded,
+                          ),
+                        ),
                       if (widget.onClose != null) ...[
                         const Spacer(),
                         IconButton(
@@ -389,7 +505,17 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                       scrollController: _scrollController,
                       itemExtent: _queueRowExtent,
                       buildDefaultDragHandles: false,
-                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
+                      padding: EdgeInsets.fromLTRB(
+                        10,
+                        4,
+                        10,
+                        compactQueue
+                            ? (MediaQuery.sizeOf(context).height - 150).clamp(
+                                12.0,
+                                double.infinity,
+                              )
+                            : 12,
+                      ),
                       itemCount: displayIndices.length,
                       // ignore: deprecated_member_use
                       onReorder: (oldIndex, newIndex) {
@@ -479,82 +605,82 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                     : Colors.transparent,
                               ),
                             ),
-                            child: TrackContextMenuRegion(
-                              ref: ref,
-                              media: m,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                hoverColor: isDark
-                                    ? Colors.white.withValues(alpha: 0.05)
-                                    : Colors.black.withValues(alpha: 0.04),
-                                onTap: () {
-                                  showPlayerView(ref);
-                                  ref
-                                      .read(queueProvider.notifier)
-                                      .jumpTo(queueIndex);
-                                  ref
-                                      .read(playbackControllerProvider)
-                                      .openCurrent();
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 7,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      SizedBox(
-                                        width: queueIndexWidth,
-                                        child: cur
-                                            ? Icon(
-                                                Icons.equalizer_rounded,
-                                                size: 16,
-                                                color: isDark
-                                                    ? themeAccentHighlight(
-                                                        context,
-                                                      )
-                                                    : themeAccent(context),
-                                              )
-                                            : Text(
-                                                '${queueIndex + 1}',
-                                                textAlign: TextAlign.center,
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                style: TextStyle(
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w500,
-                                                  color: textSub,
-                                                ),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              hoverColor: isDark
+                                  ? Colors.white.withValues(alpha: 0.05)
+                                  : Colors.black.withValues(alpha: 0.04),
+                              onTap: () {
+                                showPlayerView(ref);
+                                ref
+                                    .read(queueProvider.notifier)
+                                    .jumpTo(queueIndex);
+                                ref
+                                    .read(playbackControllerProvider)
+                                    .openCurrent();
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: queueIndexWidth,
+                                      child: cur
+                                          ? Icon(
+                                              Icons.equalizer_rounded,
+                                              size: 16,
+                                              color: isDark
+                                                  ? themeAccentHighlight(
+                                                      context,
+                                                    )
+                                                  : themeAccent(context),
+                                            )
+                                          : Text(
+                                              '${queueIndex + 1}',
+                                              textAlign: TextAlign.center,
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w500,
+                                                color: textSub,
                                               ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        decoration: BoxDecoration(
-                                          borderRadius: BorderRadius.circular(
-                                            6,
-                                          ),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: Colors.black.withValues(
-                                                alpha: 0.3,
-                                              ),
-                                              blurRadius: 4,
-                                              offset: const Offset(0, 1),
                                             ),
-                                          ],
-                                        ),
-                                        clipBehavior: Clip.antiAlias,
-                                        child: ThumbImage(
-                                          seed: id,
-                                          mediaId: m?.id,
-                                          localPath: m?.localPath,
-                                          imageContext: MediaImageContext.home,
-                                          size: 40,
-                                          radius: 6,
-                                        ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(6),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(
+                                              alpha: 0.3,
+                                            ),
+                                            blurRadius: 4,
+                                            offset: const Offset(0, 1),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
+                                      clipBehavior: Clip.antiAlias,
+                                      child: ThumbImage(
+                                        seed: id,
+                                        mediaId: m?.id,
+                                        localPath: m?.localPath,
+                                        imageContext: MediaImageContext.home,
+                                        size: 40,
+                                        radius: 6,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: TrackContextMenuRegion(
+                                        ref: ref,
+                                        media: m,
+                                        queueIndex: queueIndex,
+                                        queueLength: q.queue.length,
                                         child: Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
@@ -620,28 +746,31 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                           ],
                                         ),
                                       ),
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.close_rounded,
-                                          size: 16,
-                                        ),
-                                        color: textSub,
-                                        splashRadius: 14,
-                                        visualDensity: VisualDensity.compact,
-                                        tooltip: ref.tr('remove_from_queue'),
-                                        onPressed: () =>
-                                            _removeQueueItem(queueIndex),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 16,
                                       ),
-                                      const SizedBox(width: 2),
-                                      _queueReorderHandle(
-                                        index: i,
-                                        compact:
-                                            MediaQuery.sizeOf(context).width <
-                                            560,
-                                        color: textSub,
-                                      ),
-                                    ],
-                                  ),
+                                      color: textSub,
+                                      splashRadius: 14,
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: ref.tr('remove_from_queue'),
+                                      onPressed: () =>
+                                          _removeQueueItem(queueIndex),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    _queueReorderHandle(
+                                      index: i,
+                                      compact:
+                                          compactQueue ||
+                                          defaultTargetPlatform ==
+                                              TargetPlatform.android ||
+                                          defaultTargetPlatform ==
+                                              TargetPlatform.iOS,
+                                      color: textSub,
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),

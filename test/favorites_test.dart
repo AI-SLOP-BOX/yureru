@@ -80,7 +80,9 @@ void main() {
       expect(find.text('Alpha'), findsOneWidget);
       expect(find.text('Beta'), findsOneWidget);
       // The first row's menu can favorite a track without starting playback.
-      final menu = find.byType(PopupMenuButton<String>).first;
+      // The first menu belongs to the list toolbar. Favorite actions live in
+      // each row's own menu, so target the last visible row menu here.
+      final menu = find.byType(PopupMenuButton<String>).last;
       await tester.tap(menu);
       await tester.pumpAndSettle();
       await tester.tap(find.text('お気に入りに追加'));

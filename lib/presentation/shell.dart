@@ -73,6 +73,7 @@ class _AppShellState extends ConsumerState<AppShell>
   bool _desktopSidebarPointerInside = false;
   bool _desktopSidebarControlHovered = false;
   double _sidebarEdgeDragDelta = 0;
+  double _sidebarContentDragDelta = 0;
   final ValueNotifier<bool> _desktopWindowHovered = ValueNotifier(false);
   bool _desktopQueuePinned = false;
   Timer? _desktopSidebarHideTimer;
@@ -922,6 +923,9 @@ class _AppShellState extends ConsumerState<AppShell>
 
   Widget _wide() {
     final viewportWidth = MediaQuery.sizeOf(context).width;
+    final touchPlatform =
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
     final showSpaceQuickAccess =
         viewportWidth < 1200 ||
         defaultTargetPlatform == TargetPlatform.android ||
@@ -1162,43 +1166,62 @@ class _AppShellState extends ConsumerState<AppShell>
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  MouseRegion(
-                    onEnter: (_) {
-                      _desktopSidebarPointerInside = true;
-                      _desktopSidebarHideTimer?.cancel();
-                    },
-                    onExit: (_) {
-                      _desktopSidebarPointerInside = false;
-                      _scheduleDesktopSidebarHide();
-                    },
-                    child: Material(
-                      color: Colors.transparent,
-                      elevation: 18,
-                      shadowColor: Colors.black54,
-                      child: Row(
-                        children: [
-                          Sidebar(
-                            width: sidebarPanelWidth,
-                            nav: nav,
-                            detailPlaylistId: detailPlaylistId,
-                            viewingPlayer: viewing,
-                            ambient: showAmbient,
-                            showBrandHeader: true,
-                            onNav: _setNav,
-                            onPlaylist: _openDetail,
-                            onLogoHome: _goLibrary,
-                            onOpenSpace: _openSpace,
-                          ),
-                          ShellHorizontalSplitter(
-                            tooltip: ref.tr('sidebar_width'),
-                            ambient: showAmbient,
-                            drawDivider: false,
-                            onDelta: (dx) => setState(
-                              () => _sideW = ((sideWidth + dx) / sideScale)
-                                  .clamp(200.0, 340.0),
+                  GestureDetector(
+                    onHorizontalDragStart: touchPlatform
+                        ? (_) => _sidebarContentDragDelta = 0
+                        : null,
+                    onHorizontalDragUpdate: touchPlatform
+                        ? (details) =>
+                              _sidebarContentDragDelta += details.delta.dx
+                        : null,
+                    onHorizontalDragEnd: touchPlatform
+                        ? (_) {
+                            if (_sidebarContentDragDelta < -56) {
+                              _desktopSidebarHideTimer?.cancel();
+                              _desktopSidebarPinned.value = false;
+                              _desktopSidebarVisible.value = false;
+                            }
+                            _sidebarContentDragDelta = 0;
+                          }
+                        : null,
+                    child: MouseRegion(
+                      onEnter: (_) {
+                        _desktopSidebarPointerInside = true;
+                        _desktopSidebarHideTimer?.cancel();
+                      },
+                      onExit: (_) {
+                        _desktopSidebarPointerInside = false;
+                        _scheduleDesktopSidebarHide();
+                      },
+                      child: Material(
+                        color: Colors.transparent,
+                        elevation: 18,
+                        shadowColor: Colors.black54,
+                        child: Row(
+                          children: [
+                            Sidebar(
+                              width: sidebarPanelWidth,
+                              nav: nav,
+                              detailPlaylistId: detailPlaylistId,
+                              viewingPlayer: viewing,
+                              ambient: showAmbient,
+                              showBrandHeader: true,
+                              onNav: _setNav,
+                              onPlaylist: _openDetail,
+                              onLogoHome: _goLibrary,
+                              onOpenSpace: _openSpace,
                             ),
-                          ),
-                        ],
+                            ShellHorizontalSplitter(
+                              tooltip: ref.tr('sidebar_width'),
+                              ambient: showAmbient,
+                              drawDivider: false,
+                              onDelta: (dx) => setState(
+                                () => _sideW = ((sideWidth + dx) / sideScale)
+                                    .clamp(200.0, 340.0),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -1218,59 +1241,66 @@ class _AppShellState extends ConsumerState<AppShell>
             // hover line spans the menu, page, and transport bar. The center
             // stack starts below the menu and was too short to read as an edge.
             if (!isCinema)
-              Positioned(
-                left: 2,
-                top: 0,
-                bottom: 0,
-                width: 28,
-                child: MouseRegion(
-                  // Opening a dialog over this edge and then closing it can
-                  // synthesize an enter event under a stationary pointer.
-                  // Reveal only after actual pointer motion so returning from
-                  // media/artwork editors does not unexpectedly open it.
-                  onHover: (_) {
-                    _showDesktopSidebar();
-                  },
-                  onExit: (_) {
-                    _scheduleDesktopSidebarHide();
-                  },
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _showDesktopSidebar,
-                    onHorizontalDragStart: (_) => _sidebarEdgeDragDelta = 0,
-                    onHorizontalDragUpdate: (details) {
-                      _sidebarEdgeDragDelta += details.delta.dx;
-                    },
-                    onHorizontalDragEnd: (_) {
-                      final delta = _sidebarEdgeDragDelta;
-                      _sidebarEdgeDragDelta = 0;
-                      if (delta > 36) {
-                        _showDesktopSidebar();
-                      } else if (delta < -36 && !_desktopSidebarPinned.value) {
-                        _desktopSidebarHideTimer?.cancel();
-                        _desktopSidebarVisible.value = false;
-                      }
-                    },
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: ValueListenableBuilder<bool>(
-                        valueListenable: _desktopWindowHovered,
-                        builder: (context, hovered, _) => IgnorePointer(
-                          child: AnimatedOpacity(
-                            opacity: hovered ? 1 : 0,
-                            duration: const Duration(milliseconds: 140),
-                            child: Container(
-                              width: 3,
-                              height: double.infinity,
-                              color: edgeCueColor,
+              ValueListenableBuilder<bool>(
+                valueListenable: _desktopSidebarVisible,
+                builder: (context, sidebarVisible, _) => sidebarVisible
+                    ? const SizedBox.shrink()
+                    : Positioned(
+                        left: 2,
+                        top: 0,
+                        bottom: 0,
+                        width: touchPlatform ? 48 : 28,
+                        child: MouseRegion(
+                          // Opening a dialog over this edge and then closing it can
+                          // synthesize an enter event under a stationary pointer.
+                          // Reveal only after actual pointer motion so returning from
+                          // media/artwork editors does not unexpectedly open it.
+                          onHover: (_) {
+                            _showDesktopSidebar();
+                          },
+                          onExit: (_) {
+                            _scheduleDesktopSidebarHide();
+                          },
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _showDesktopSidebar,
+                            onHorizontalDragStart: (_) =>
+                                _sidebarEdgeDragDelta = 0,
+                            onHorizontalDragUpdate: (details) {
+                              _sidebarEdgeDragDelta += details.delta.dx;
+                            },
+                            onHorizontalDragEnd: (_) {
+                              final delta = _sidebarEdgeDragDelta;
+                              _sidebarEdgeDragDelta = 0;
+                              if (delta > 36) {
+                                _showDesktopSidebar();
+                              } else if (delta < -36 &&
+                                  !_desktopSidebarPinned.value) {
+                                _desktopSidebarHideTimer?.cancel();
+                                _desktopSidebarVisible.value = false;
+                              }
+                            },
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: ValueListenableBuilder<bool>(
+                                valueListenable: _desktopWindowHovered,
+                                builder: (context, hovered, _) => IgnorePointer(
+                                  child: AnimatedOpacity(
+                                    opacity: hovered ? 1 : 0,
+                                    duration: const Duration(milliseconds: 140),
+                                    child: Container(
+                                      width: 3,
+                                      height: double.infinity,
+                                      color: edgeCueColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
-                ),
               ),
             // Mirror the hover reveal cue on the queue side. Keep the full
             // height target active only while the player is visible.
@@ -1570,6 +1600,7 @@ class _AppShellState extends ConsumerState<AppShell>
             // while the player is open too. Cinema mode remains gesture-free.
             drawer: isCinema ? null : drawer,
             drawerEnableOpenDragGesture: !isCinema,
+            drawerEdgeDragWidth: screenWidth < 600 ? 52 : 68,
             body: Column(
               children: [
                 if (!isCinema && !isPlayerMode)

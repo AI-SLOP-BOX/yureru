@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yureru/data/store.dart';
 import 'package:yureru/domain/models.dart';
 import 'package:yureru/library/library_notifier.dart';
@@ -21,6 +24,53 @@ MediaItem _media(String id, {String origin = 'referenced'}) => MediaItem(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test(
+    'backup merge reuses matching file bytes and remaps playlist entries',
+    () async {
+      final repo = InMemoryLibraryRepository();
+      final library = LibraryNotifier(repo);
+      addTearDown(library.dispose);
+      final directory = await Directory.systemTemp.createTemp('yureru-backup');
+      addTearDown(() => directory.delete(recursive: true));
+      final firstFile = File('${directory.path}/first.mp4');
+      final secondFile = File('${directory.path}/second.mp4');
+      final lyricsFile = File('${directory.path}/lyrics.lrc');
+      await firstFile.writeAsBytes([1, 2, 3, 4, 5]);
+      await secondFile.writeAsBytes([1, 2, 3, 4, 5]);
+      await lyricsFile.writeAsString('[00:01.00]line');
+      final local = MediaItem(
+        id: 'local-id',
+        title: 'Same video',
+        localPath: firstFile.path,
+      );
+      await library.addMedia([local]);
+      final transferred = MediaItem(
+        id: 'other-device-id',
+        title: 'Same video',
+        localPath: secondFile.path,
+        origin: 'imported',
+        lyricsPath: lyricsFile.path,
+        lyricsOffsetMs: 1700,
+      );
+      final playlist = Playlist(
+        id: 'transfer-playlist',
+        name: 'Moved list',
+        mediaIds: [transferred.id],
+      );
+
+      await library.mergeBackup(media: [transferred], playlists: [playlist]);
+
+      expect(library.state.savedMedia, hasLength(1));
+      expect(library.state.savedMedia.single.id, local.id);
+      expect(library.state.savedMedia.single.lyricsPath, lyricsFile.path);
+      expect(library.state.savedMedia.single.lyricsOffsetMs, 1700);
+      expect(library.state.playlistById(playlist.id)!.mediaIds, [local.id]);
+    },
+  );
+
   test(
     'playlist image preference persists and can inherit settings again',
     () async {

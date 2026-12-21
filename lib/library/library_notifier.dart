@@ -359,15 +359,97 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
     required List<MediaItem> media,
     required List<Playlist> playlists,
   }) async {
-    final mediaById = {for (final item in state.media) item.id: item};
+    // A library may be restored into a Yureru that already imported the same
+    // files independently. Resolve stable IDs first, then use the normal
+    // fingerprint duplicate check for items whose IDs differ across devices.
+    final mediaIdMap = <String, String>{};
+    final replacements = <String, MediaItem>{};
+    final additions = <MediaItem>[];
     for (final item in media) {
-      mediaById[item.id] = item;
+      final current = state.byId(item.id);
+      if (current != null && !current.isTemporary) {
+        replacements[item.id] = item;
+      } else {
+        additions.add(item);
+      }
     }
+    if (replacements.isNotEmpty) {
+      await _setMedia([
+        for (final current in state.media) replacements[current.id] ?? current,
+      ]);
+    }
+    final importedMappings = await addMedia(additions);
+    mediaIdMap.addAll(importedMappings);
+    for (final item in replacements.values) {
+      mediaIdMap[item.id] = item.id;
+    }
+
+    // The same video can arrive under a different ID but with useful details
+    // missing on this device. Keep local edits and fill only empty fields from
+    // the migration source, so deduplication does not discard lyrics/images.
+    final enrichedDuplicates = <String, MediaItem>{};
+    for (final incoming in additions) {
+      final targetId = importedMappings[incoming.id];
+      if (targetId == null || targetId == incoming.id) continue;
+      final current = enrichedDuplicates[targetId] ?? state.byId(targetId);
+      if (current == null) continue;
+      final needsLyricsTiming =
+          current.lyricsPath == null && incoming.lyricsPath != null;
+      final needsVideoLyricsTiming =
+          current.videoLyricsPath == null && incoming.videoLyricsPath != null;
+      final needsArtworkLyricsTiming =
+          current.artworkLyricsPath == null &&
+          incoming.artworkLyricsPath != null;
+      enrichedDuplicates[targetId] = current.copyWith(
+        artist: current.artist?.trim().isNotEmpty == true
+            ? current.artist
+            : incoming.artist,
+        album: current.album?.trim().isNotEmpty == true
+            ? current.album
+            : incoming.album,
+        albumArtist: current.albumArtist?.trim().isNotEmpty == true
+            ? current.albumArtist
+            : incoming.albumArtist,
+        artworkPath: current.artworkPath ?? incoming.artworkPath,
+        thumbnailPath: current.thumbnailPath ?? incoming.thumbnailPath,
+        lyricsPath: current.lyricsPath ?? incoming.lyricsPath,
+        translatedLyricsPath:
+            current.translatedLyricsPath ?? incoming.translatedLyricsPath,
+        lyricsOffsetMs: needsLyricsTiming
+            ? incoming.lyricsOffsetMs
+            : current.lyricsOffsetMs,
+        lyricsEditingFinalized: needsLyricsTiming
+            ? incoming.lyricsEditingFinalized
+            : current.lyricsEditingFinalized,
+        videoLyricsPath: current.videoLyricsPath ?? incoming.videoLyricsPath,
+        videoLyricsOffsetMs: needsVideoLyricsTiming
+            ? incoming.videoLyricsOffsetMs
+            : current.videoLyricsOffsetMs,
+        artworkLyricsPath:
+            current.artworkLyricsPath ?? incoming.artworkLyricsPath,
+        artworkLyricsOffsetMs: needsArtworkLyricsTiming
+            ? incoming.artworkLyricsOffsetMs
+            : current.artworkLyricsOffsetMs,
+        artworkLyricsOffsetFollowsVideo: needsArtworkLyricsTiming
+            ? incoming.artworkLyricsOffsetFollowsVideo
+            : current.artworkLyricsOffsetFollowsVideo,
+        artworkAudioPath: current.artworkAudioPath ?? incoming.artworkAudioPath,
+      );
+    }
+    if (enrichedDuplicates.isNotEmpty) {
+      await _setMedia([
+        for (final current in state.media)
+          enrichedDuplicates[current.id] ?? current,
+      ]);
+    }
+
     final playlistById = {for (final item in state.playlists) item.id: item};
     for (final item in playlists) {
-      playlistById[item.id] = item;
+      final remapped = item.copyWith(
+        mediaIds: [for (final id in item.mediaIds) mediaIdMap[id] ?? id],
+      );
+      playlistById[item.id] = remapped;
     }
-    await _setMedia(mediaById.values.toList());
     final mergedPlaylists = _refreshSmartPlaylists(
       playlistById.values.toList(),
       state.media,
@@ -906,7 +988,10 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
         artworkLyricsOffsetMs: separate
             ? item.lyricsOffsetMs
             : item.artworkLyricsOffsetMs,
-        artworkLyricsOffsetFollowsVideo: true,
+        // Both views start at the shared offset, then remain independent.
+        // Keeping this linked made editing video lyrics silently shift the
+        // artwork lyrics again, even after separate timing was enabled.
+        artworkLyricsOffsetFollowsVideo: false,
       ),
     );
   }
@@ -1287,6 +1372,25 @@ class LibraryNotifier extends StateNotifier<LibraryState> {
         )
         .toList();
     state = LibraryState(media: state.media, playlists: p, loaded: true);
+    await _persistCurrentPlaylists();
+  }
+
+  /// Reorders the playlist collection itself in the saved manual order.
+  Future<void> reorderPlaylists(int from, int to) async {
+    final playlists = [...state.playlists];
+    if (from < 0 ||
+        from >= playlists.length ||
+        to < 0 ||
+        to >= playlists.length) {
+      return;
+    }
+    if (from == to) return;
+    playlists.insert(to, playlists.removeAt(from));
+    state = LibraryState(
+      media: state.media,
+      playlists: playlists,
+      loaded: true,
+    );
     await _persistCurrentPlaylists();
   }
 

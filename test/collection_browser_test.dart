@@ -125,6 +125,50 @@ void main() {
     });
   }
 
+  testWidgets('album card menu saves album settings and manual order', (
+    tester,
+  ) async {
+    final container = await pump(tester, const Size(390, 844));
+    await tester.tap(find.text('アルバム'));
+    await tester.pumpAndSettle();
+
+    final albumCard = find
+        .ancestor(of: find.text('Album'), matching: find.byType(Card))
+        .first;
+    await tester.tap(
+      find.descendant(of: albumCard, matching: find.byTooltip('アルバム操作')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下へ移動'));
+    await tester.pumpAndSettle();
+    final order = (await SharedPreferences.getInstance()).getStringList(
+      'yureru_album_collection_order_v1',
+    );
+    expect(order, isNotNull);
+    expect(order!.first, isNot('["album","main"]'));
+
+    final renamedAlbumCard = find
+        .ancestor(of: find.text('Album'), matching: find.byType(Card))
+        .first;
+    await tester.tap(
+      find.descendant(of: renamedAlbumCard, matching: find.byTooltip('アルバム操作')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('アルバム設定'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'Renamed album');
+    await tester.enterText(find.byType(TextField).at(1), 'Shared artist');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(container.read(libraryProvider).byId('1')!.album, 'Renamed album');
+    expect(container.read(libraryProvider).byId('2')!.album, 'Renamed album');
+    expect(
+      container.read(libraryProvider).byId('1')!.albumArtist,
+      'Shared artist',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'artist drilldown includes guest tracks and responds to metadata edits',
     (tester) async {

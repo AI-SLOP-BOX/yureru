@@ -299,7 +299,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
     }
   }
 
-  Future<void> _connect() async {
+  Future<bool> _connect() async {
     final rawAddress = _addressController.text.trim();
     final code = _keyController.text.trim();
     var address = rawAddress;
@@ -312,7 +312,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
         base.host.isEmpty ||
         !RegExp(r'^\d{6}$').hasMatch(code)) {
       setState(() => _error = ref.tr('connect_invalid_address'));
-      return;
+      return false;
     }
     setState(() {
       _connecting = true;
@@ -395,11 +395,28 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
         );
         await preferences.setString(_lastCodePreference, code);
       }
+      return true;
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
+      return false;
     } finally {
       if (mounted) setState(() => _connecting = false);
     }
+  }
+
+  Future<void> _connectAndMigrate() async {
+    final connected = await _connect();
+    if (!connected || !mounted) return;
+    final media = _remoteMedia
+        .where((item) => isSupportedMediaPath(_remoteFileNames[item.id] ?? ''))
+        .toList();
+    if (media.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ref.tr('connect_no_media_to_transfer'))),
+      );
+      return;
+    }
+    await _confirmTransferAllMedia(media);
   }
 
   void _playRemote(MediaItem item) {
@@ -412,7 +429,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
     unawaited(ref.read(playbackControllerProvider).openCurrent());
   }
 
-  Future<void> _transferAllRemoteVideos(List<MediaItem> items) async {
+  Future<void> _transferAllRemoteMedia(List<MediaItem> items) async {
     if (_transferringAll || _transferringMediaId != null || items.isEmpty) {
       return;
     }
@@ -427,7 +444,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
     try {
       for (final item in items) {
         if (!mounted) return;
-        final outcome = await _transferRemoteVideo(
+        final outcome = await _transferRemoteMedia(
           item,
           showResult: false,
           partOfBulk: true,
@@ -476,7 +493,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
     }
   }
 
-  Future<void> _confirmTransferAllVideos(List<MediaItem> items) async {
+  Future<void> _confirmTransferAllMedia(List<MediaItem> items) async {
     if (items.isEmpty || !mounted) return;
     final knownSizes = items
         .map((item) => _remoteMetadata[item.id]?['contentSize'])
@@ -511,7 +528,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
       ),
     );
     if (shouldTransfer == true && mounted) {
-      await _transferAllRemoteVideos(items);
+      await _transferAllRemoteMedia(items);
     }
   }
 
@@ -565,7 +582,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
     return restored;
   }
 
-  Future<_RemoteTransferOutcome> _transferRemoteVideo(
+  Future<_RemoteTransferOutcome> _transferRemoteMedia(
     MediaItem item, {
     bool showResult = true,
     bool partOfBulk = false,
@@ -1001,6 +1018,11 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
           ),
           const SizedBox(height: 6),
           Text(ref.tr('connect_client_desc')),
+          const SizedBox(height: 6),
+          Text(
+            ref.tr('connect_ownership_hint'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
           const SizedBox(height: 8),
           Align(
             alignment: AlignmentDirectional.centerStart,
@@ -1025,7 +1047,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
                 onTap: () {
                   _addressController.text = discovered.address;
                   if (RegExp(r'^\d{6}$').hasMatch(_keyController.text.trim())) {
-                    _connect();
+                    unawaited(_connect());
                   }
                 },
               ),
@@ -1049,6 +1071,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
           const SizedBox(height: 12),
           TextField(
             controller: _addressController,
+            onChanged: (_) => setState(() {}),
             keyboardType: TextInputType.url,
             decoration: InputDecoration(
               labelText: ref.tr('connect_server_address'),
@@ -1058,6 +1081,7 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
           const SizedBox(height: 8),
           TextField(
             controller: _keyController,
+            onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               labelText: ref.tr('connect_pairing_code'),
               hintText: '123456',
@@ -1069,13 +1093,30 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: FilledButton.icon(
-              onPressed: _connecting ? null : _connect,
+              onPressed: _connecting ? null : () => _connect(),
               icon: const Icon(Icons.link_rounded),
               label: Text(
                 _connecting ? ref.tr('loading') : ref.tr('connect_action'),
               ),
             ),
           ),
+          if (_addressController.text.trim().isNotEmpty &&
+              RegExp(r'^\d{6}$').hasMatch(_keyController.text.trim())) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilledButton.tonalIcon(
+                onPressed:
+                    _connecting ||
+                        _transferringAll ||
+                        _transferringMediaId != null
+                    ? null
+                    : _connectAndMigrate,
+                icon: const Icon(Icons.drive_file_move_rounded),
+                label: Text(ref.tr('connect_migrate_action')),
+              ),
+            ),
+          ],
           if (_error != null) ...[
             const SizedBox(height: 12),
             Text(
@@ -1089,17 +1130,19 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
               ref.tr('connect_remote_media'),
               style: Theme.of(context).textTheme.titleLarge,
             ),
-            if (Platform.isAndroid) ...[
+            if (_remoteMedia.any(
+              (item) => isSupportedMediaPath(_remoteFileNames[item.id] ?? ''),
+            )) ...[
               const SizedBox(height: 8),
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: FilledButton.tonalIcon(
                   onPressed: _transferringAll || _transferringMediaId != null
                       ? null
-                      : () => _confirmTransferAllVideos(
+                      : () => _confirmTransferAllMedia(
                           _remoteMedia
                               .where(
-                                (item) => isVideoPath(
+                                (item) => isSupportedMediaPath(
                                   _remoteFileNames[item.id] ?? '',
                                 ),
                               )
@@ -1147,14 +1190,13 @@ class _YureruConnectScreenState extends ConsumerState<YureruConnectScreen> {
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (Platform.isAndroid &&
-                        isVideoPath(_remoteFileNames[item.id] ?? ''))
+                    if (isSupportedMediaPath(_remoteFileNames[item.id] ?? ''))
                       IconButton(
                         tooltip: ref.tr('connect_transfer_to_device'),
                         onPressed:
                             _transferringAll || _transferringMediaId != null
                             ? null
-                            : () => _transferRemoteVideo(item),
+                            : () => _transferRemoteMedia(item),
                         icon: _transferringMediaId == item.id
                             ? SizedBox.square(
                                 dimension: 22,

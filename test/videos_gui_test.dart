@@ -94,6 +94,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('compact Android video rows expose swipe actions', (
+    tester,
+  ) async {
+    await pump(tester, const Size(390, 780));
+
+    expect(find.byType(Dismissible), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('tablet-width Android video rows expose swipe actions', (
+    tester,
+  ) async {
+    await pump(tester, const Size(740, 800));
+
+    expect(find.byType(Dismissible), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   for (final entry in [
     (const Size(360, 600), 1.4),
     (const Size(740, 360), 1.0),

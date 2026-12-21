@@ -16,12 +16,14 @@ class PlaylistActionsMenu extends ConsumerWidget {
     required this.mediaIds,
     this.backgroundColor,
     this.iconColor,
+    this.allowManualReorder = false,
   });
 
   final String playlistId;
   final List<String> mediaIds;
   final Color? backgroundColor;
   final Color? iconColor;
+  final bool allowManualReorder;
 
   void _select(BuildContext context, WidgetRef ref, String action) {
     final queue = ref.read(queueProvider.notifier);
@@ -50,6 +52,16 @@ class PlaylistActionsMenu extends ConsumerWidget {
           queue.append(id);
         }
         _showAddedMessage(context, ref, 'playlist_added_queue');
+      case 'move_up':
+      case 'move_down':
+        final playlists = ref.read(libraryProvider).playlists;
+        final index = playlists.indexWhere((item) => item.id == playlistId);
+        final target = index + (action == 'move_up' ? -1 : 1);
+        if (index >= 0 && target >= 0 && target < playlists.length) {
+          unawaited(
+            ref.read(libraryProvider.notifier).reorderPlaylists(index, target),
+          );
+        }
     }
   }
 
@@ -66,7 +78,7 @@ class PlaylistActionsMenu extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => PopupMenuButton<String>(
-    enabled: mediaIds.isNotEmpty,
+    enabled: mediaIds.isNotEmpty || allowManualReorder,
     tooltip: ref.tr('menu'),
     padding: EdgeInsets.zero,
     onSelected: (action) => _select(context, ref, action),
@@ -87,6 +99,33 @@ class PlaylistActionsMenu extends ConsumerWidget {
         value: 'shuffle',
         child: _item(Icons.shuffle_rounded, ref.tr('shuffle')),
       ),
+      if (allowManualReorder) ...[
+        const PopupMenuDivider(),
+        if (ref
+                .read(libraryProvider)
+                .playlists
+                .indexWhere((item) => item.id == playlistId) >
+            0)
+          PopupMenuItem(
+            value: 'move_up',
+            child: _item(
+              Icons.arrow_upward_rounded,
+              ref.tr('move_playlist_up'),
+            ),
+          ),
+        if (ref
+                .read(libraryProvider)
+                .playlists
+                .indexWhere((item) => item.id == playlistId) <
+            ref.read(libraryProvider).playlists.length - 1)
+          PopupMenuItem(
+            value: 'move_down',
+            child: _item(
+              Icons.arrow_downward_rounded,
+              ref.tr('move_playlist_down'),
+            ),
+          ),
+      ],
     ],
     child: Material(
       color: backgroundColor ?? Colors.transparent,

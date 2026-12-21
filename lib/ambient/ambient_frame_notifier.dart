@@ -151,6 +151,14 @@ class AmbientFrameNotifier extends StateNotifier<ui.Image?> {
     }
   }
 
+  /// Requests a fresh sample after the rendered video source has been
+  /// attached or replaced. A pending capture is coalesced into one follow-up.
+  void captureSourceChanged() {
+    if (_enabled && !_cinema && engine.snapshot.initialized) {
+      unawaited(_capture(force: true));
+    }
+  }
+
   void _refresh() {
     if (!_enabled || _cinema) {
       _timer?.cancel();
@@ -233,25 +241,13 @@ class AmbientFrameNotifier extends StateNotifier<ui.Image?> {
         _replaceFrame(frame);
       } else {
         frame?.dispose();
-        // Opening a video can mark it initialized before mpv has decoded its
-        // first frame. A single forced sample then leaves paused videos dark
-        // forever. Retry briefly while paused; playback itself is also sampled
-        // by the regular timer.
-        if (mounted &&
-            _enabled &&
-            !_cinema &&
-            !_playing &&
-            engine.snapshot.initialized &&
-            _retryCaptureCount < 12 &&
-            _retryCaptureTimer == null) {
-          _retryCaptureCount++;
-          _retryCaptureTimer = Timer(const Duration(milliseconds: 250), () {
-            _retryCaptureTimer = null;
-            unawaited(_capture(force: true));
-          });
-        }
+        _scheduleRetryCapture();
       }
     } catch (_) {
+      // Capturing a Flutter texture can fail transiently while its surface is
+      // being attached or resized. Retry paused playback too, since it has no
+      // periodic samples to recover on its own.
+      _scheduleRetryCapture();
     } finally {
       stopwatch.stop();
       _capturing = false;
@@ -263,6 +259,23 @@ class AmbientFrameNotifier extends StateNotifier<ui.Image?> {
         unawaited(_capture(force: true));
       }
     }
+  }
+
+  void _scheduleRetryCapture() {
+    if (!mounted ||
+        !_enabled ||
+        _cinema ||
+        _playing ||
+        !engine.snapshot.initialized ||
+        _retryCaptureCount >= 12 ||
+        _retryCaptureTimer != null) {
+      return;
+    }
+    _retryCaptureCount++;
+    _retryCaptureTimer = Timer(const Duration(milliseconds: 250), () {
+      _retryCaptureTimer = null;
+      unawaited(_capture(force: true));
+    });
   }
 
   void _replaceFrame(ui.Image? frame) {

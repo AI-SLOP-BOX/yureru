@@ -14,6 +14,8 @@ List<PopupMenuEntry<String>> trackActionItems(
   WidgetRef ref,
   MediaItem media, {
   String? playlistId,
+  int? queueIndex,
+  int? queueLength,
 }) => [
   _item(
     ref,
@@ -46,6 +48,22 @@ List<PopupMenuEntry<String>> trackActionItems(
       'remove_from_playlist',
       ref.tr('remove_from_playlist'),
       const Icon(Icons.playlist_remove_rounded, size: 20),
+    ),
+  if (queueIndex != null && queueLength != null && queueIndex > 0) ...[
+    const PopupMenuDivider(),
+    _item(
+      ref,
+      'queue_move_up',
+      ref.tr('queue_move_up'),
+      const Icon(Icons.arrow_upward_rounded, size: 20),
+    ),
+  ],
+  if (queueIndex != null && queueLength != null && queueIndex < queueLength - 1)
+    _item(
+      ref,
+      'queue_move_down',
+      ref.tr('queue_move_down'),
+      const Icon(Icons.arrow_downward_rounded, size: 20),
     ),
   if (ref
       .read(extensionRegistryProvider)
@@ -89,6 +107,8 @@ class TrackContextMenuRegion extends StatelessWidget {
     this.longPressEnabled = true,
     this.playlistId,
     this.playlistEntryIndex,
+    this.queueIndex,
+    this.queueLength,
   });
 
   final WidgetRef ref;
@@ -97,6 +117,8 @@ class TrackContextMenuRegion extends StatelessWidget {
   final bool longPressEnabled;
   final String? playlistId;
   final int? playlistEntryIndex;
+  final int? queueIndex;
+  final int? queueLength;
 
   @override
   Widget build(BuildContext context) => GestureDetector(
@@ -120,7 +142,13 @@ class TrackContextMenuRegion extends StatelessWidget {
         size.width - globalPosition.dx,
         size.height - globalPosition.dy,
       ),
-      items: trackActionItems(ref, currentMedia, playlistId: playlistId),
+      items: trackActionItems(
+        ref,
+        currentMedia,
+        playlistId: playlistId,
+        queueIndex: queueIndex,
+        queueLength: queueLength,
+      ),
     );
     if (action != null && context.mounted) {
       await runTrackAction(
@@ -130,6 +158,7 @@ class TrackContextMenuRegion extends StatelessWidget {
         action,
         playlistId: playlistId,
         playlistEntryIndex: playlistEntryIndex,
+        queueIndex: queueIndex,
       );
     }
   }
@@ -142,8 +171,16 @@ Future<void> runTrackAction(
   String action, {
   String? playlistId,
   int? playlistEntryIndex,
+  int? queueIndex,
 }) async {
   switch (action) {
+    case 'queue_move_up':
+    case 'queue_move_down':
+      final index = queueIndex;
+      if (index == null) return;
+      final target = action == 'queue_move_up' ? index - 1 : index + 1;
+      ref.read(queueProvider.notifier).move(index, target);
+      break;
     case 'play_next':
       ref.read(queueProvider.notifier).playNext(media.id);
       if (context.mounted) {

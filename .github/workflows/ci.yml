@@ -48,3 +48,45 @@ jobs:
           test/lyrics_test.dart
           test/media_collections_test.dart
           test/creator_names_test.dart
+          test/videos_gui_test.dart
+          test/playlist_next_button_test.dart
+          test/playlist_render_test.dart
+          test/queue_track_actions_test.dart
+          test/favorites_test.dart
+          test/ambient_colors_test.dart
+          test/ambient_frame_notifier_test.dart
+
+  build-android-check:
+    name: Build Android check APK
+    needs: quality
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Android check APK
+        run: flutter build apk --debug
+
+      - name: Upload Android check APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yureru-android-debug-${{ github.sha }}
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

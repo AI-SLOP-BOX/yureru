@@ -277,35 +277,44 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (playlists.isEmpty && lib.savedMedia.isEmpty) {
       _maybeShowEmptyLibraryGuide();
       return Center(
-        child: Padding(
-          padding: EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.video_library_outlined,
-                size: 56,
-                color: themeTextSub(context),
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.video_library_outlined,
+                    size: 56,
+                    color: themeTextSub(context),
+                  ),
+                  SizedBox(height: 14),
+                  Text(
+                    ref.tr('empty_library'),
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  SizedBox(height: 8),
+                  Text(
+                    ref.tr('import_video_desc'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: themeTextSub(context),
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton.icon(
+                    key: _libraryActionKey,
+                    onPressed: _openLibraryManagement,
+                    icon: const Icon(Icons.video_library_outlined),
+                    label: Text(ref.tr('library_management')),
+                  ),
+                ],
               ),
-              SizedBox(height: 14),
-              Text(
-                ref.tr('empty_library'),
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-              SizedBox(height: 8),
-              Text(
-                ref.tr('import_video_desc'),
-                textAlign: TextAlign.center,
-                style: TextStyle(color: themeTextSub(context), fontSize: 13),
-              ),
-              const SizedBox(height: 20),
-              FilledButton.icon(
-                key: _libraryActionKey,
-                onPressed: _openLibraryManagement,
-                icon: const Icon(Icons.video_library_outlined),
-                label: Text(ref.tr('library_management')),
-              ),
-            ],
+            ),
           ),
         ),
       );

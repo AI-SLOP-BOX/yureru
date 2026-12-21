@@ -98,6 +98,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
   Duration _dragStartPos = Duration.zero;
   double? _cinemaSeekPositionMs;
   bool _queueSheetExpanded = false;
+  double _queueButtonSwipeDistance = 0;
   bool _queuePositionReportScheduled = false;
   double? _queueSheetTop;
   String? _visualAspectRatioKey;
@@ -680,6 +681,19 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
     unawaited(ref.read(playbackControllerProvider).syncCurrentViewSource());
   }
 
+  void _openCompactQueue() {
+    ref.read(queueLyricsPreferenceProvider.notifier).state =
+        QueueLyricsPreference.queue;
+    ref.read(lyricsPanelProvider.notifier).state = false;
+    ref.read(queueVisibleProvider.notifier).state = true;
+    setState(() => _queueSheetExpanded = false);
+  }
+
+  void _closeCompactQueue() {
+    ref.read(queueVisibleProvider.notifier).state = false;
+    setState(() => _queueSheetExpanded = false);
+  }
+
   Widget _playPauseGlyph(bool isPlaying, double size, Color color) =>
       AnimatedSwitcher(
         duration: const Duration(milliseconds: 90),
@@ -915,10 +929,20 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _ambientSourceInstallScheduled = false;
         if (!mounted) return;
-        _ambientSourceEnabled = useVideoOverlay;
+        // A quick video ↔ jacket or cinema transition can happen before this
+        // frame callback runs. Read the current mode here so an older build
+        // cannot detach the live video capture source after the user returned
+        // to video mode.
+        final shouldCaptureVideo =
+            ref.read(playerViewModeProvider) == PlayerViewMode.media &&
+            !ref.read(cinemaModeProvider);
+        _ambientSourceEnabled = shouldCaptureVideo;
         engine.setAmbientFrameSource(
-          useVideoOverlay ? _captureAmbientVideoFrame : null,
+          shouldCaptureVideo ? _captureAmbientVideoFrame : null,
         );
+        if (shouldCaptureVideo) {
+          ref.read(ambientFrameProvider.notifier).captureSourceChanged();
+        }
       });
     }
     if (snap.initialized && mode == PlayerViewMode.media && !isCinema) {
@@ -3508,42 +3532,41 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                           // it does not interrupt the video, timeline, or
                           // transport row.
                           if (!lockQueueOpen && !showQueueSheet)
-                            Align(
-                              alignment: Alignment.center,
-                              child: TextButton.icon(
-                                key: const ValueKey(
-                                  'compact-next-content-button',
-                                ),
-                                onPressed: () {
-                                  ref
-                                      .read(
-                                        queueLyricsPreferenceProvider.notifier,
-                                      )
-                                      .state = QueueLyricsPreference
-                                      .queue;
-                                  ref.read(lyricsPanelProvider.notifier).state =
-                                      false;
-                                  ref
-                                          .read(queueVisibleProvider.notifier)
-                                          .state =
-                                      true;
-                                  setState(() => _queueSheetExpanded = false);
-                                },
-                                icon: const Icon(
-                                  Icons.keyboard_arrow_up_rounded,
-                                  size: 26,
-                                ),
-                                label: Text(ref.tr('next_contents')),
-                                style: TextButton.styleFrom(
-                                  foregroundColor: textSub,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 4,
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onVerticalDragStart: (_) =>
+                                  _queueButtonSwipeDistance = 0,
+                              onVerticalDragUpdate: (details) {
+                                _queueButtonSwipeDistance += details.delta.dy;
+                              },
+                              onVerticalDragEnd: (_) {
+                                if (_queueButtonSwipeDistance < -16) {
+                                  _openCompactQueue();
+                                }
+                              },
+                              child: Align(
+                                alignment: Alignment.center,
+                                child: TextButton.icon(
+                                  key: const ValueKey(
+                                    'compact-next-content-button',
                                   ),
-                                  minimumSize: const Size(0, 44),
-                                  textStyle: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
+                                  onPressed: _openCompactQueue,
+                                  icon: const Icon(
+                                    Icons.keyboard_arrow_up_rounded,
+                                    size: 26,
+                                  ),
+                                  label: Text(ref.tr('next_contents')),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: textSub,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 4,
+                                    ),
+                                    minimumSize: const Size(0, 44),
+                                    textStyle: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -3586,36 +3609,33 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          child: QueuePanel(
-                            width: double.infinity,
-                            ambient: ambientLightEnabled,
-                            opaqueSurface: true,
-                            margin: EdgeInsets.zero,
-                            showCompactPreview: _queueSheetExpanded,
-                            compactPreview: SizedBox(
-                              width: 112,
-                              height: 63,
-                              child: ThumbImage(
-                                seed: media.id,
-                                mediaId: media.id,
-                                localPath: media.localPath,
-                                expand: true,
+                          child: SafeArea(
+                            top: _queueSheetExpanded,
+                            bottom: false,
+                            child: QueuePanel(
+                              width: double.infinity,
+                              ambient: ambientLightEnabled,
+                              opaqueSurface: true,
+                              margin: EdgeInsets.zero,
+                              showCompactPreview: _queueSheetExpanded,
+                              compactPreview: SizedBox(
+                                width: 112,
+                                height: 63,
+                                child: ThumbImage(
+                                  seed: media.id,
+                                  mediaId: media.id,
+                                  localPath: media.localPath,
+                                  expand: true,
+                                ),
                               ),
+                              onToggleExpanded: () {
+                                setState(
+                                  () => _queueSheetExpanded =
+                                      !_queueSheetExpanded,
+                                );
+                              },
+                              onClose: _closeCompactQueue,
                             ),
-                            onToggleExpanded: () {
-                              setState(
-                                () =>
-                                    _queueSheetExpanded = !_queueSheetExpanded,
-                              );
-                            },
-                            // The queue sheet is used on both phones and
-                            // tablets. Keep its close button available across
-                            // the entire narrow-window layout range.
-                            onClose: () {
-                              ref.read(queueVisibleProvider.notifier).state =
-                                  false;
-                              setState(() => _queueSheetExpanded = false);
-                            },
                           ),
                         ),
                       ],

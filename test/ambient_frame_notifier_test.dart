@@ -12,6 +12,8 @@ class _SnapshotEngine extends FakePlaybackEngine {
   final controller = StreamController<PlaybackSnapshot>.broadcast();
   int captures = 0;
   Duration captureDelay = Duration.zero;
+  bool sourceAvailable = true;
+  int failuresRemaining = 0;
 
   @override
   Stream<PlaybackSnapshot> get snapshots => controller.stream;
@@ -25,6 +27,11 @@ class _SnapshotEngine extends FakePlaybackEngine {
   }) async {
     if (captureDelay > Duration.zero) await Future<void>.delayed(captureDelay);
     captures++;
+    if (failuresRemaining > 0) {
+      failuresRemaining--;
+      throw StateError('temporary capture failure');
+    }
+    if (!sourceAvailable) return null;
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(
       Uint8List.fromList([captures, 0, 0, 255]),
@@ -114,6 +121,58 @@ void main() {
       expect(notifier.effectiveFramesPerSecond, 60);
     },
   );
+
+  test(
+    'retries immediately when the rendered video source is attached',
+    () async {
+      final engine = _SnapshotEngine()
+        ..sourceAvailable = false
+        ..snap = const PlaybackSnapshot(
+          position: Duration(seconds: 5),
+          duration: Duration(minutes: 2),
+          initialized: true,
+          isPlaying: false,
+        );
+      final notifier = AmbientFrameNotifier(engine);
+      addTearDown(() async {
+        notifier.dispose();
+        await engine.controller.close();
+      });
+
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(notifier.state, isNull);
+      engine.sourceAvailable = true;
+      final nextFrame = notifier.stream
+          .firstWhere((frame) => frame != null)
+          .timeout(const Duration(seconds: 1));
+      notifier.captureSourceChanged();
+
+      expect(await nextFrame, isNotNull);
+      expect(engine.captures, 2);
+    },
+  );
+
+  test('recovers from a transient paused-frame capture failure', () async {
+    final engine = _SnapshotEngine()
+      ..failuresRemaining = 1
+      ..snap = const PlaybackSnapshot(
+        position: Duration(seconds: 5),
+        duration: Duration(minutes: 2),
+        initialized: true,
+        isPlaying: false,
+      );
+    final notifier = AmbientFrameNotifier(engine);
+    addTearDown(() async {
+      notifier.dispose();
+      await engine.controller.close();
+    });
+
+    final frame = notifier.stream
+        .firstWhere((image) => image != null)
+        .timeout(const Duration(seconds: 1));
+    expect(await frame, isNotNull);
+    expect(engine.captures, 2);
+  });
 
   test('a numeric capture rate stays fixed under load', () async {
     final engine = _SnapshotEngine()

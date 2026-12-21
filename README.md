@@ -60,18 +60,22 @@ persistence. Run `flutter analyze` and `flutter test` after changes.
 
 `flutter test` runs the full test suite locally.
 
-Pull requests and pushes to `main` run format checks, `flutter analyze`, and
-the stable core behavior tests in GitHub Actions. The broader widget suite is
-not yet a merge gate; several UI tests still expect older screen layouts and
-need to be updated before the full suite can gate merges.
+Pull requests and pushes to `main` run format checks, `flutter analyze`, core
+behavior tests, and the selected video, playlist, queue, and favorites widget
+tests in GitHub Actions. Passing checks also produce a downloadable Android
+debug APK artifact that expires after 14 days. The full widget suite is not yet
+a merge gate because some other widget tests still fail or stall. The dedicated
+ambient-color tests are included and passing.
 
 ## Release builds
 
 Pushing to `main` runs `.github/workflows/release.yml` on GitHub Actions and
 uploads macOS, Windows, Linux, Android APK, and unsigned iOS build artifacts
 to that workflow run. Pushing a `v*` tag also attaches those files to a GitHub
-Release. Android uses the debug key unless release keystore secrets are
-configured; the iOS IPA is unsigned and cannot be installed without signing.
+Release. The Android release job requires the four `YURERU_ANDROID_*` signing
+secrets. The separate CI debug APK uses an ephemeral runner debug key and is
+for checks; it cannot reliably update an installation signed by another key.
+The iOS IPA is unsigned and cannot be installed without signing.
 Linux packages and installation notes for Fedora/KDE and Homebrew are in
 [`packaging/README.md`](packaging/README.md).
 

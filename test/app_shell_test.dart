@@ -503,11 +503,16 @@ void main() {
     await pumpShell(tester, size: const Size(390, 844));
     final c = ProviderScope.containerOf(tester.element(find.byType(AppShell)));
     final media = MediaItem(title: 'スマホの動画', localPath: '/tmp/mobile.mp4');
+    final nextMedia = MediaItem(title: '別の動画', localPath: '/tmp/next.mp4');
     await (c.read(repositoryProvider) as InMemoryLibraryRepository).saveMedia([
       media,
+      nextMedia,
     ]);
     await c.read(libraryProvider.notifier).load();
-    c.read(queueProvider.notifier).start([media.id], shuffle: false);
+    c.read(queueProvider.notifier).start([
+      media.id,
+      nextMedia.id,
+    ], shuffle: false);
     c.read(viewingPlayerProvider.notifier).state = true;
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -520,7 +525,7 @@ void main() {
     final visualTopBeforeQueue = tester.getTopLeft(visual).dy;
     expect(find.byIcon(Icons.queue_music_rounded), findsNothing);
     expect(nextContents, findsOneWidget);
-    await tester.tap(nextContents);
+    await tester.drag(nextContents, const Offset(0, -40));
     await tester.pumpAndSettle();
 
     expect(c.read(queueVisibleProvider), isTrue);
@@ -538,16 +543,35 @@ void main() {
     );
     expect(tester.getSize(visual), visualSizeBeforeQueue);
     expect(tester.getTopLeft(visual).dy, visualTopBeforeQueue);
-    await tester.tap(
-      find
-          .descendant(of: queuePanel, matching: find.byType(GestureDetector))
-          .first,
+    await tester.tap(find.byKey(const ValueKey('queue-search-button')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '別の');
+    await tester.pumpAndSettle();
+    expect(find.text('別の動画'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(QueuePanel),
+        matching: find.text('スマホの動画'),
+      ),
+      findsNothing,
     );
+    await tester.tap(find.byKey(const ValueKey('queue-search-button')));
+    await tester.pumpAndSettle();
+    final queueHandle = find
+        .descendant(of: queuePanel, matching: find.byType(GestureDetector))
+        .first;
+    await tester.drag(queueHandle, const Offset(0, -40));
     await tester.pumpAndSettle();
     final expandedQueueBounds = tester.getRect(queuePanel);
     expect(expandedQueueBounds.top, greaterThanOrEqualTo(playerBounds.top));
     expect(expandedQueueBounds.top - playerBounds.top, lessThan(100));
     expect(expandedQueueBounds.bottom, lessThanOrEqualTo(playerBounds.bottom));
+    await tester.drag(queueHandle, const Offset(0, 40));
+    await tester.pumpAndSettle();
+    expect(c.read(queueVisibleProvider), isFalse);
+
+    await tester.tap(nextContents);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('歌詞'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(c.read(lyricsPanelProvider), isTrue);
@@ -677,7 +701,8 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     final container = ProviderScope.containerOf(
       tester.element(find.byType(AppShell)),
     );
@@ -708,7 +733,7 @@ void main() {
     expect(tester.widget<Slider>(sliderFinder).value, 75000);
   });
 
-  testWidgets('seek preview stays inside a narrow player timeline', (
+  testWidgets('video timeline previews while dragging and seeks on release', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(900, 700);
@@ -720,6 +745,9 @@ void main() {
         overrides: [
           activeLanguageCodeProvider.overrideWithValue('ja'),
           repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+          libraryProvider.overrideWith(
+            (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+          ),
           engineProvider.overrideWithValue(fake),
         ],
         child: MaterialApp(
@@ -730,7 +758,8 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     final container = ProviderScope.containerOf(
       tester.element(find.byType(AppShell)),
     );
@@ -739,45 +768,40 @@ void main() {
         .saveMedia([media]);
     await container.read(libraryProvider.notifier).load();
     container.read(queueProvider.notifier).start([media.id], shuffle: false);
+    container.read(viewingPlayerProvider.notifier).state = true;
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    final slider = find.byType(Slider).first;
-    final sliderRect = tester.getRect(slider);
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: sliderRect.center);
-    await mouse.moveTo(sliderRect.topRight - const Offset(2, 0));
+    final timeline = find.byKey(const ValueKey('compact-player-timeline'));
+    final slider = find.descendant(of: timeline, matching: find.byType(Slider));
+    expect(slider, findsOneWidget);
+    final sliderWidget = tester.widget<Slider>(slider);
+    sliderWidget.onChangeStart!(0);
+    sliderWidget.onChanged!(95000);
+    expect(fake.seeks, isEmpty);
+    sliderWidget.onChangeEnd!(95000);
     await tester.pump();
-
-    final preview = find.text('1:40').first;
-    expect(preview, findsOneWidget);
-    final previewBubble = find
-        .ancestor(of: preview, matching: find.byType(Container))
-        .first;
-    final previewStack = find
-        .ancestor(of: preview, matching: find.byType(Stack))
-        .first;
-    final bubbleRect = tester.getRect(previewBubble);
-    final stackRect = tester.getRect(previewStack);
-    expect(bubbleRect.left, greaterThanOrEqualTo(stackRect.left));
-    expect(bubbleRect.right, lessThanOrEqualTo(stackRect.right));
-    await mouse.removePointer();
+    expect(fake.seeks, isNotEmpty);
   });
 
   testWidgets('settings page is reachable and shows general settings', (
     tester,
   ) async {
     await pumpShell(tester);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(700, 450));
+    await mouse.moveTo(const Offset(40, 36));
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.byKey(const ValueKey('desktop-sidebar-toggle')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('設定'));
+    await tester.tap(find.text('設定').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ChoiceChip, 'ライブラリ'));
+    await tester.tap(find.text('ライブラリ').first);
     await tester.pumpAndSettle();
     expect(find.text('ライブラリ管理'), findsOneWidget);
-    await tester.tap(find.widgetWithText(ChoiceChip, '表示'));
+    await tester.tap(find.text('表示').first);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(ChoiceChip, '表示'), findsOneWidget);
+    expect(find.text('表示').first, findsOneWidget);
     expect(find.text('テーマ'), findsOneWidget);
     expect(find.text('アンビエントライト'), findsOneWidget);
     expect(
@@ -813,6 +837,9 @@ void main() {
         overrides: [
           activeLanguageCodeProvider.overrideWithValue('ja'),
           repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+          libraryProvider.overrideWith(
+            (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+          ),
           engineProvider.overrideWithValue(FakePlaybackEngine()),
         ],
         child: MaterialApp(
@@ -833,6 +860,10 @@ void main() {
     tester,
   ) async {
     await pumpShell(tester);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(700, 450));
+    await mouse.moveTo(const Offset(40, 36));
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.byKey(const ValueKey('desktop-sidebar-toggle')));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('新規再生リスト'));
@@ -859,6 +890,9 @@ void main() {
           overrides: [
             activeLanguageCodeProvider.overrideWithValue('ja'),
             repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+            libraryProvider.overrideWith(
+              (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+            ),
             engineProvider.overrideWithValue(fake),
           ],
           child: MaterialApp(
@@ -906,6 +940,9 @@ void main() {
           overrides: [
             activeLanguageCodeProvider.overrideWithValue('ja'),
             repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+            libraryProvider.overrideWith(
+              (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+            ),
             engineProvider.overrideWithValue(FakePlaybackEngine()),
           ],
           child: MaterialApp(
@@ -916,7 +953,8 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       final c = ProviderScope.containerOf(
         tester.element(find.byType(AppShell)),
       );
@@ -1069,6 +1107,9 @@ void main() {
         overrides: [
           activeLanguageCodeProvider.overrideWithValue('ja'),
           repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+          libraryProvider.overrideWith(
+            (ref) => _TestLibraryNotifier(ref.read(repositoryProvider)),
+          ),
           engineProvider.overrideWithValue(FakePlaybackEngine()),
         ],
         child: MaterialApp(

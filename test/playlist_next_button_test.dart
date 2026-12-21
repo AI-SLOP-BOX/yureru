@@ -22,6 +22,61 @@ class _SeededQueueNotifier extends QueueNotifier {
 }
 
 void main() {
+  testWidgets(
+    'touch tablet playlist reorder handles use deliberate long press',
+    (tester) async {
+      tester.view.physicalSize = const Size(740, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final first = MediaItem(id: 'first', title: 'First', localPath: '/first');
+      final second = MediaItem(
+        id: 'second',
+        title: 'Second',
+        localPath: '/second',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            activeLanguageCodeProvider.overrideWithValue('ja'),
+            repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+            libraryProvider.overrideWith(
+              (ref) => _SeededLibraryNotifier(
+                ref.read(repositoryProvider),
+                LibraryState(
+                  media: [first, second],
+                  playlists: [
+                    Playlist(
+                      id: 'playlist',
+                      name: 'Test playlist',
+                      mediaIds: ['first', 'second'],
+                    ),
+                  ],
+                  loaded: true,
+                ),
+              ),
+            ),
+            queueProvider.overrideWith((ref) => _SeededQueueNotifier()),
+            engineProvider.overrideWithValue(FakePlaybackEngine()),
+          ],
+          child: MaterialApp(
+            theme: yureruTheme(isDark: false),
+            home: const Scaffold(
+              body: PlaylistDetailScreen(playlistId: 'playlist'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byType(ReorderableDelayedDragStartListener),
+        findsNWidgets(2),
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('playlist contents can switch to name order', (tester) async {
     final zulu = MediaItem(
       id: 'zulu',

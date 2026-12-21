@@ -60,6 +60,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
   static const double _desktopContentMaxWidth = 1440;
   bool _selectionMode = false;
   final Set<String> _selectedEntryKeys = <String>{};
+  String? _hoveredDragEntryKey;
   String? _selectionAnchor;
   List<String> _selectionOrder = const [];
 
@@ -668,7 +669,13 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                       for (int i = 0; i < filteredMediaIds.length; i++) ...[
                         () {
                           final m = lib.byId(filteredMediaIds[i]);
-                          if (m == null) return const SizedBox.shrink();
+                          if (m == null) {
+                            return SizedBox.shrink(
+                              key: ValueKey(
+                                'playlist-row-missing-${filteredMediaIds[i]}-$i',
+                              ),
+                            );
+                          }
                           final occurrence =
                               filteredMediaIds
                                   .take(i + 1)
@@ -677,6 +684,8 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                               1;
                           final originalIndex = sourceIndices[i];
                           final selectionKey = '$originalIndex';
+                          final pointerHovering =
+                              _hoveredDragEntryKey == selectionKey;
                           final isDesktop = switch (defaultTargetPlatform) {
                             TargetPlatform.macOS ||
                             TargetPlatform.windows ||
@@ -727,7 +736,8 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                               ),
                             ),
                           );
-                          final draggableThumbnail = isDesktop
+                          final draggableThumbnail =
+                              isDesktop || pointerHovering
                               ? Draggable<List<String>>(
                                   data: [m.id],
                                   feedback: dragFeedback,
@@ -938,7 +948,8 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                                             child: SizedBox(
                                               width: 36,
                                               height: 36,
-                                              child: screenWidth < 560
+                                              child:
+                                                  !isDesktop && !pointerHovering
                                                   ? ReorderableDelayedDragStartListener(
                                                       index: i,
                                                       child: const AppSvgIcon(
@@ -975,9 +986,24 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                               child: row,
                             ),
                           );
-                          return KeyedSubtree(
+                          return MouseRegion(
                             key: ValueKey('playlist-row-${m.id}-$occurrence'),
-                            child: centeredRow,
+                            onEnter: (_) {
+                              if (_hoveredDragEntryKey != selectionKey) {
+                                setState(
+                                  () => _hoveredDragEntryKey = selectionKey,
+                                );
+                              }
+                            },
+                            onExit: (_) {
+                              if (_hoveredDragEntryKey == selectionKey) {
+                                setState(() => _hoveredDragEntryKey = null);
+                              }
+                            },
+                            child: KeyedSubtree(
+                              key: ValueKey('playlist-row-${m.id}-$occurrence'),
+                              child: centeredRow,
+                            ),
                           );
                         }(),
                       ],

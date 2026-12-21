@@ -94,6 +94,7 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
     _idleTimer = Timer(const Duration(seconds: 3), () {
       if (mounted &&
           !_overControls &&
+          !_pointerOverSurface &&
           !_pressed &&
           !_editingControls &&
           !MediaQuery.accessibleNavigationOf(context)) {
@@ -155,14 +156,12 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
     },
     child: IgnorePointer(
       ignoring: !_controlsVisible,
-      child: ExcludeSemantics(
-        excluding: !_controlsVisible,
-        child: AnimatedOpacity(
-          key: const ValueKey('immersive-controls'),
-          opacity: _controlsVisible ? 1 : 0,
-          duration: const Duration(milliseconds: 240),
-          child: child,
-        ),
+      child: AnimatedOpacity(
+        key: const ValueKey('immersive-controls'),
+        opacity: _controlsVisible ? 1 : 0,
+        alwaysIncludeSemantics: true,
+        duration: const Duration(milliseconds: 240),
+        child: child,
       ),
     ),
   );
@@ -366,6 +365,12 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                                 PopupMenuButton<PlayerViewMode>(
                                   tooltip: ref.tr('immersive_view_options'),
                                   menuPadding: EdgeInsets.zero,
+                                  constraints: BoxConstraints(
+                                    maxHeight:
+                                        MediaQuery.sizeOf(context).height < 420
+                                        ? 64
+                                        : 320,
+                                  ),
                                   onOpened: () {
                                     _editingControls = true;
                                     _reveal();
@@ -391,7 +396,11 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                                     for (final view in PlayerViewMode.values)
                                       PopupMenuItem(
                                         value: view,
-                                        height: 40,
+                                        height:
+                                            MediaQuery.sizeOf(context).height <
+                                                420
+                                            ? 24
+                                            : 40,
                                         child: CheckedMenuLabel(
                                           checked: view == mode,
                                           child: Text(

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app_state.dart';
@@ -161,6 +162,84 @@ class PlaylistsScreen extends ConsumerWidget {
         ),
       );
     }
+    final canReorder = sort == PlaylistsSort.manual && query.isEmpty;
+    final platform = defaultTargetPlatform;
+    final touchPlatform =
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+
+    Widget playlistRow(int i, {required bool reorderable}) {
+      final pl = playlists[i];
+      return Container(
+        key: ValueKey('playlist-${pl.id}'),
+        decoration: BoxDecoration(
+          color: themeCard(context),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Material(
+          color: Colors.transparent,
+          child: ListTile(
+            leading: ThumbImage(
+              seed: pl.id,
+              mediaId: pl.mediaIds.isEmpty
+                  ? null
+                  : lib.byId(pl.mediaIds.first)?.id,
+              localPath: pl.mediaIds.isEmpty
+                  ? null
+                  : lib.byId(pl.mediaIds.first)?.localPath,
+              size: 48,
+              imageContext: MediaImageContext.playlist,
+              playlistId: pl.id,
+              playlistCover: true,
+            ),
+            title: Text(
+              displayTitle(pl.name),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              pl.isSmart
+                  ? '${ref.tracksCount(pl.mediaIds.length)} · ${ref.tr('smart_playlist_badge')}'
+                  : ref.tracksCount(pl.mediaIds.length),
+              style: TextStyle(fontSize: 12, color: themeTextSub(context)),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PlaylistActionsMenu(
+                  playlistId: pl.id,
+                  mediaIds: pl.mediaIds,
+                  allowManualReorder: reorderable,
+                ),
+                if (reorderable)
+                  Tooltip(
+                    message: ref.tr('drag_to_reorder'),
+                    child: SizedBox(
+                      width: 40,
+                      height: 48,
+                      child: touchPlatform
+                          ? ReorderableDelayedDragStartListener(
+                              index: i,
+                              child: const Center(
+                                child: AppSvgIcon('playlist_reorder', size: 14),
+                              ),
+                            )
+                          : ReorderableDragStartListener(
+                              index: i,
+                              child: const Center(
+                                child: AppSvgIcon('playlist_reorder', size: 14),
+                              ),
+                            ),
+                    ),
+                  ),
+              ],
+            ),
+            onTap: onOpenPlaylist == null ? null : () => onOpenPlaylist!(pl.id),
+          ),
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -181,60 +260,29 @@ class PlaylistsScreen extends ConsumerWidget {
           ),
         ),
         Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-            itemCount: playlists.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 4),
-            itemBuilder: (c, i) {
-              final pl = playlists[i];
-              return Container(
-                decoration: BoxDecoration(
-                  color: themeCard(context),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Material(
-                  color: Colors.transparent,
-                  child: ListTile(
-                    leading: ThumbImage(
-                      seed: pl.id,
-                      mediaId: pl.mediaIds.isEmpty
-                          ? null
-                          : lib.byId(pl.mediaIds.first)?.id,
-                      localPath: pl.mediaIds.isEmpty
-                          ? null
-                          : lib.byId(pl.mediaIds.first)?.localPath,
-                      size: 48,
-                      imageContext: MediaImageContext.playlist,
-                      playlistId: pl.id,
-                      playlistCover: true,
-                    ),
-                    title: Text(
-                      displayTitle(pl.name),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Text(
-                      pl.isSmart
-                          ? '${ref.tracksCount(pl.mediaIds.length)} · ${ref.tr('smart_playlist_badge')}'
-                          : ref.tracksCount(pl.mediaIds.length),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: themeTextSub(context),
-                      ),
-                    ),
-                    trailing: PlaylistActionsMenu(
-                      playlistId: pl.id,
-                      mediaIds: pl.mediaIds,
-                    ),
-                    onTap: onOpenPlaylist == null
-                        ? null
-                        : () => onOpenPlaylist!(pl.id),
+          child: canReorder
+              ? ReorderableListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                  buildDefaultDragHandles: false,
+                  itemCount: playlists.length,
+                  onReorderItem: (from, to) {
+                    ref
+                        .read(libraryProvider.notifier)
+                        .reorderPlaylists(from, to);
+                  },
+                  itemBuilder: (_, index) => Padding(
+                    key: ValueKey('playlist-reorder-${playlists[index].id}'),
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: playlistRow(index, reorderable: true),
                   ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                  itemCount: playlists.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 4),
+                  itemBuilder: (_, index) =>
+                      playlistRow(index, reorderable: false),
                 ),
-              );
-            },
-          ),
         ),
       ],
     );

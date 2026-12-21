@@ -82,6 +82,29 @@ void main() {
       lessThan(tester.getTopLeft(find.text('Alpha')).dy),
     );
 
+    final alphaPlaylistId = container
+        .read(libraryProvider)
+        .playlists
+        .firstWhere((playlist) => playlist.name == 'Alpha')
+        .id;
+    final alphaRow = find.byKey(ValueKey('playlist-$alphaPlaylistId'));
+    await tester.tap(
+      find.descendant(
+        of: alphaRow,
+        matching: find.byType(PopupMenuButton<String>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('再生リストを上へ'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('Alpha')).dy,
+      lessThan(tester.getTopLeft(find.text('Zeta')).dy),
+    );
+    expect(container.read(libraryProvider).playlists.first.name, 'Alpha');
+    await container.read(libraryProvider.notifier).load();
+    expect(container.read(libraryProvider).playlists.first.name, 'Alpha');
+
     final library = container.read(libraryProvider.notifier);
     await library.addMedia([
       MediaItem(id: 'played-zeta', title: 'Zeta track', localPath: '/zeta'),

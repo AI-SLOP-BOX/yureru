@@ -252,14 +252,16 @@ void main() {
       );
       expect(pixels.getUint8(topMidway), greaterThan(0));
       final innerVideo = (90 * 320 + 160) * 4 + 3;
-      expect(pixels.getUint8(innerVideo), 0);
+      // The glow is painted behind the opaque video surface to avoid a black
+      // seam if the native video view moves by a fractional pixel.
+      expect(pixels.getUint8(innerVideo), 255);
       expect(pixels.getUint8((90 * 320 + 0) * 4 + 3), greaterThan(50));
       expect(pixels.getUint8((0 * 320 + 160) * 4 + 3), greaterThan(50));
       final bottomRim = (138 * 320 + 160) * 4 + 3;
       final leftRim = (90 * 320 + 90) * 4 + 3;
       final rightRim = (90 * 320 + 230) * 4 + 3;
       expect(pixels.getUint8(bottomRim), greaterThan(70));
-      expect(pixels.getUint8(leftRim), 0);
+      expect(pixels.getUint8(leftRim), 255);
       expect(pixels.getUint8(rightRim), greaterThan(70));
       frame.dispose();
     },
@@ -411,10 +413,10 @@ void main() {
     final rgba = await frame.toByteData(format: ui.ImageByteFormat.rawRgba);
     int alphaAt(int x, int y) => rgba!.getUint8((y * 320 + x) * 4 + 3);
 
-    // (80,45) lies outside the rounded contour but inside the bounding box;
-    // (81,46) lies inside the rounded picture and must remain transparent.
+    // The glow stays continuous under the player, including its rounded
+    // contour, because the actual video surface is painted above this image.
     expect(alphaAt(80, 45), greaterThan(0));
-    expect(alphaAt(81, 46), 0);
+    expect(alphaAt(81, 46), 255);
     frame.dispose();
   });
 
@@ -558,10 +560,11 @@ void main() {
       final rgba = await frame.toByteData(format: ui.ImageByteFormat.rawRgba);
       int alphaAt(int y) => rgba!.getUint8((y * 320 + 160) * 4 + 3);
       // The spill reaches the window edge so the underlying black app surface
-      // does not create a dark rim. The video and its letterbox remain clear.
+      // does not create a dark rim. The glow also stays continuous behind the
+      // video and its letterbox.
       expect(alphaAt(0), greaterThan(50));
       expect(alphaAt(24), greaterThan(0));
-      expect(alphaAt(48), 0);
+      expect(alphaAt(48), 255);
       frame.dispose();
     },
   );
@@ -692,7 +695,7 @@ void main() {
     final pixels = await frame.toByteData(format: ui.ImageByteFormat.rawRgba);
     final nearBottom = (127 * 320 + 160) * 4;
     expect(pixels!.getUint8(nearBottom + 2), greaterThan(20));
-    expect(pixels.getUint8(nearBottom + 3), 0);
+    expect(pixels.getUint8(nearBottom + 3), 255);
     frame.dispose();
   });
 

@@ -32,6 +32,7 @@ dependencies:
   quickjs_engine: ^0.1.7
   desktop_multi_window: ^0.3.1
   flutter_media_session: ^3.3.1
+  url_launcher: ^6.3.3
 dev_dependencies:
   flutter_test:
     sdk: flutter

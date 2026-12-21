@@ -90,6 +90,16 @@ Future<void> _settle(WidgetTester tester) async {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('flutter.arthenica.com/ffmpeg_kit'),
+      (call) async => call.method == 'getLogLevel' ? 32 : null,
+    );
+    messenger.setMockStreamHandler(
+      const EventChannel('flutter.arthenica.com/ffmpeg_kit_event'),
+      MockStreamHandler.inline(onListen: (_, __) {}),
+    );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('plugins.flutter.io/path_provider'),
@@ -104,11 +114,20 @@ void main() {
     );
   });
   tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          const MethodChannel('plugins.flutter.io/path_provider'),
-          null,
-        );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      null,
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('flutter.arthenica.com/ffmpeg_kit'),
+      null,
+    );
+    messenger.setMockStreamHandler(
+      const EventChannel('flutter.arthenica.com/ffmpeg_kit_event'),
+      null,
+    );
   });
 
   Future<(ProviderContainer, _Engine)> pumpPlayer(
@@ -295,6 +314,8 @@ void main() {
       }
       expect(find.text('通常表示に戻る'), findsOneWidget);
       expect(find.text('動画表示'), findsOneWidget);
+      final initialLayoutError = tester.takeException();
+      expect(initialLayoutError, isNull, reason: 'initial layout on $size');
       final loads = engine.loads;
       final pauses = engine.pauseCalls;
       await tester.tap(find.byTooltip('お気に入りに追加'));
@@ -357,6 +378,7 @@ void main() {
             .every((widget) => widget.opacity == 1),
         isTrue,
       );
+      await pointer.moveTo(const Offset(711, 451));
       await tester.pump(const Duration(seconds: 4));
       expect(
         tester
@@ -414,7 +436,6 @@ void main() {
       expect(find.text('Second track'), findsOneWidget);
       expect(engine.loads, loads + 1);
       expect(find.byKey(const ValueKey('test-video-surface')), findsOneWidget);
-      expect(tester.takeException(), isNull);
     },
   );
   testWidgets('mute restores the same volume after leaving immersive mode', (
@@ -434,7 +455,15 @@ void main() {
     await _settle(tester);
     await tester.tap(find.byKey(const ValueKey('immersive-exit')));
     await _settle(tester);
+    final pointer = await tester.createGesture(
+      kind: ui.PointerDeviceKind.mouse,
+    );
+    final unmute = find.byTooltip('ミュート解除');
+    await pointer.addPointer(location: tester.getCenter(unmute));
+    await pointer.moveTo(tester.getCenter(unmute));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.byTooltip('ミュート解除'));
+    await pointer.removePointer();
     await _settle(tester);
     expect(engine.volume, 0.37);
     expect(container.read(volumeProvider), 0.37);

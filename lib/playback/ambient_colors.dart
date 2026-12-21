@@ -618,12 +618,11 @@ Future<ui.Image> renderAmbientGlow(
 }) async {
   final width = renderWidth.clamp(80, 640).toInt();
   final height = renderHeight.clamp(45, 360).toInt();
-  // The caller measures the real video view in the app window. Using a fixed
-  // centered rectangle made edge colors stretch at the wrong scale whenever
-  // the player moved or resized.
-  final playerAperture = matteOnly
-      ? (aperture ?? const Rect.fromLTWH(0.255, 0.30, 0.43, 0.44))
-      : const Rect.fromLTWH(0, 0, 1, 1);
+  // Anchor the room glow to the measured video view in every rendering mode.
+  // The previous full-window aperture made spread and depth ineffective for
+  // the backdrop, since every sampled pixel was treated as inside the player.
+  final playerAperture =
+      aperture ?? const Rect.fromLTWH(0.255, 0.30, 0.43, 0.44);
   // Edge sampling ignores encoded black bars, so the glow aperture must use
   // the same active-picture bounds. Otherwise the light is anchored to the
   // player frame and appears detached from the visible image.

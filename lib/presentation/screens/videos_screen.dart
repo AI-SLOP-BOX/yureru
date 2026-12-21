@@ -868,7 +868,8 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
                                   .openCurrent();
                             },
                     ),
-                    _videoListActionsMenu(context, ref, ids),
+                    if (!_selectionMode)
+                      _videoListActionsMenu(context, ref, ids),
                     IconButton(
                       tooltip: ref.tr('play'),
                       icon: const Icon(Icons.play_arrow_rounded),
@@ -1231,6 +1232,84 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
     if (reorderable) {
       return KeyedSubtree(key: ValueKey('video-${m.id}'), child: contextualRow);
     }
+    final isCompactTouch =
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS) &&
+        MediaQuery.sizeOf(context).width < 1000;
+    if (isCompactTouch && !_selectionMode) {
+      return Dismissible(
+        key: ValueKey('video-swipe-${m.id}'),
+        direction: DismissDirection.horizontal,
+        confirmDismiss: (direction) async {
+          if (direction == DismissDirection.startToEnd) {
+            final space = ref.read(temporarySpaceProvider);
+            ref.read(temporarySpaceProvider.notifier).state = [...space, m.id];
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ref
+                        .tr('added_to_temporary_space_count')
+                        .replaceAll('{count}', '1'),
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+          } else {
+            ref.read(queueProvider.notifier).append(m.id);
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(ref.tr('playlist_added_queue')),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+          }
+          return false;
+        },
+        background: Container(
+          alignment: AlignmentDirectional.centerStart,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          decoration: BoxDecoration(
+            color: themeAccent(context),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.space_dashboard_outlined, color: Colors.white),
+              const SizedBox(width: 8),
+              Text(
+                ref.tr('temporary_space'),
+                style: const TextStyle(color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+        secondaryBackground: Container(
+          alignment: AlignmentDirectional.centerEnd,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          decoration: BoxDecoration(
+            color: themeAccent(context),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                ref.tr('add_queue'),
+                style: const TextStyle(color: Colors.white),
+              ),
+              const SizedBox(width: 8),
+              const Icon(Icons.queue_music_rounded, color: Colors.white),
+            ],
+          ),
+        ),
+        child: contextualRow,
+      );
+    }
     return contextualRow;
   }
 }
@@ -1308,7 +1387,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
       _ => false,
     };
     final title = _titleText(context, isDark);
-    if (!isDesktop) return title;
+    if (!isDesktop && !_hover) return title;
     final data = widget.dragIds;
     final feedback = Material(
       color: themeCard(context),
@@ -1412,7 +1491,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
         };
         // Thumbnails are always available as a drag handle. Touch devices
         // require a long press so ordinary vertical scrolling stays natural.
-        final draggableThumbnail = isDesktop
+        final draggableThumbnail = isDesktop || _hover
             ? Draggable<List<String>>(
                 data: dragData,
                 feedback: dragFeedback,
@@ -1602,7 +1681,7 @@ class _TrackRowState extends ConsumerState<_TrackRow> {
                     if (widget.reorderable)
                       Tooltip(
                         message: ref.tr('drag_to_reorder'),
-                        child: compact
+                        child: compact && !_hover
                             ? ReorderableDelayedDragStartListener(
                                 index: widget.index - 1,
                                 child: _reorderHandle(context),

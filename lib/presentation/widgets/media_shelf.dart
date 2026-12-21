@@ -141,7 +141,7 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
   bool _hover = false;
   bool _focused = false;
 
-  Widget _draggableTitle(MediaItem media, bool isDark) {
+  Widget _draggableTitle(MediaItem media, bool isDark, bool pointerHovering) {
     final title = Text(
       displayTitle(media.title),
       maxLines: 1,
@@ -189,7 +189,7 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
       TargetPlatform.linux => true,
       _ => false,
     };
-    return isDesktop
+    return isDesktop || pointerHovering
         ? Draggable<List<String>>(
             data: [media.id],
             feedback: feedback,
@@ -340,7 +340,7 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
               const SizedBox(height: 8),
               Align(
                 alignment: AlignmentDirectional.centerStart,
-                child: _draggableTitle(m, isDark),
+                child: _draggableTitle(m, isDark, _hover),
               ),
               const SizedBox(height: 2),
               if ((m.artist ?? '').trim().isNotEmpty)

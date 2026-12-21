@@ -1,5 +1,10 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../app_state.dart';
 import '../../domain/models.dart';
 import '../../library/media_collections.dart';
@@ -27,11 +32,222 @@ class CollectionBrowser extends ConsumerStatefulWidget {
 }
 
 class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
+  static const _albumOrderPreference = 'yureru_album_collection_order_v1';
   String? _selectedId;
+  List<String> _albumOrder = const [];
   bool _selectionMode = false;
   final Set<String> _selectedIds = <String>{};
   String? _selectionAnchor;
   List<String> _selectionOrder = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAlbumOrder();
+  }
+
+  Future<void> _loadAlbumOrder() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final saved =
+          preferences.getStringList(_albumOrderPreference) ?? const [];
+      if (mounted) setState(() => _albumOrder = saved);
+    } catch (_) {}
+  }
+
+  List<MediaCollection> _orderedCollections(List<MediaCollection> groups) {
+    if (widget.kind != CollectionKind.albums || _albumOrder.isEmpty) {
+      return groups;
+    }
+    final rank = {
+      for (var i = 0; i < _albumOrder.length; i++) _albumOrder[i]: i,
+    };
+    final result = [...groups];
+    result.sort((a, b) {
+      final aRank = rank[a.id];
+      final bRank = rank[b.id];
+      if (aRank == null && bRank == null) {
+        final name = (a.name ?? '').trim().toLowerCase().compareTo(
+          (b.name ?? '').trim().toLowerCase(),
+        );
+        return name != 0 ? name : a.id.compareTo(b.id);
+      }
+      if (aRank == null) return 1;
+      if (bRank == null) return -1;
+      return aRank.compareTo(bRank);
+    });
+    return result;
+  }
+
+  Future<void> _moveAlbum(
+    List<MediaCollection> groups,
+    String id,
+    int delta,
+  ) async {
+    final order = _orderedCollections(groups).map((group) => group.id).toList();
+    final from = order.indexOf(id);
+    final to = from + delta;
+    if (from < 0 || to < 0 || to >= order.length) return;
+    final moved = order.removeAt(from);
+    order.insert(to, moved);
+    setState(() => _albumOrder = order);
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setStringList(_albumOrderPreference, order);
+    } catch (_) {}
+  }
+
+  Future<void> _editAlbum(MediaCollection collection) async {
+    final nameController = TextEditingController(text: collection.name ?? '');
+    final artistController = TextEditingController(
+      text: collection.artist ?? '',
+    );
+    String? selectedArtworkPath;
+    final result = await showDialog<(String, String, String?)>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(ref.tr('album_settings')),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    autofocus: true,
+                    controller: nameController,
+                    decoration: InputDecoration(
+                      labelText: ref.tr('album'),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: artistController,
+                    decoration: InputDecoration(
+                      labelText: ref.tr('album_artist'),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final picked = await FilePicker.platform.pickFiles(
+                        type: FileType.image,
+                        allowMultiple: false,
+                      );
+                      final path = picked?.files.single.path;
+                      if (path != null) {
+                        setDialogState(() => selectedArtworkPath = path);
+                      }
+                    },
+                    icon: const Icon(Icons.image_outlined),
+                    label: Text(
+                      selectedArtworkPath == null
+                          ? ref.tr('choose_album_artwork')
+                          : File(selectedArtworkPath!).uri.pathSegments.last,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    ref
+                        .tr('album_settings_applies_to_tracks')
+                        .replaceAll('{count}', '${collection.items.length}'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(ref.tr('cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, (
+                nameController.text.trim(),
+                artistController.text.trim(),
+                selectedArtworkPath,
+              )),
+              child: Text(ref.tr('save')),
+            ),
+          ],
+        ),
+      ),
+    );
+    // Keep the controllers alive while the dialog's closing animation finishes.
+    await Future<void>.delayed(kThemeAnimationDuration);
+    nameController.dispose();
+    artistController.dispose();
+    if (result == null || !mounted) return;
+
+    String? managedArtworkPath;
+    try {
+      if (result.$3 != null) {
+        final support = await getApplicationSupportDirectory();
+        final artworkDirectory = Directory('${support.path}/yureru_artwork');
+        await artworkDirectory.create(recursive: true);
+        final extension = result.$3!.split('.').last.toLowerCase();
+        managedArtworkPath =
+            '${artworkDirectory.path}/album_${DateTime.now().microsecondsSinceEpoch}.$extension';
+        await File(result.$3!).copy(managedArtworkPath);
+      }
+      await ref
+          .read(libraryProvider.notifier)
+          .updateMediaAlbumBatch(
+            collection.items.map((item) => item.id),
+            album: result.$1,
+            albumArtist: result.$2,
+            artworkPath: managedArtworkPath,
+          );
+      final firstItemId = collection.items.firstOrNull?.id;
+      if (firstItemId != null) {
+        final updatedCollection =
+            buildMediaCollections(
+              ref.read(libraryProvider).savedMedia,
+              CollectionKind.albums,
+            ).where(
+              (candidate) =>
+                  candidate.items.any((item) => item.id == firstItemId),
+            );
+        final updatedId = updatedCollection.firstOrNull?.id;
+        if (updatedId != null && updatedId != collection.id) {
+          final order = [..._albumOrder];
+          final oldIndex = order.indexOf(collection.id);
+          order.remove(collection.id);
+          if (oldIndex >= 0) {
+            order.insert(oldIndex.clamp(0, order.length), updatedId);
+          }
+          setState(() => _albumOrder = order);
+          final preferences = await SharedPreferences.getInstance();
+          await preferences.setStringList(_albumOrderPreference, order);
+        }
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ref
+                .tr('album_updated')
+                .replaceAll('{count}', '${collection.items.length}'),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (managedArtworkPath != null) {
+        try {
+          await File(managedArtworkPath).delete();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(ref.tr('album_update_failed'))));
+    }
+  }
 
   void _clearSelection() {
     setState(() {
@@ -495,7 +711,9 @@ class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
     if (!ref.watch(libraryProvider).loaded) {
       return const Center(child: CircularProgressIndicator());
     }
-    final groups = ref.watch(mediaCollectionsProvider(widget.kind));
+    final groups = _orderedCollections(
+      ref.watch(mediaCollectionsProvider(widget.kind)),
+    );
     final query = ref.watch(searchQueryProvider).trim().toLowerCase();
     final currentId = ref.watch(queueProvider.select((q) => q.currentId));
     final collection = groups.where((g) => g.id == _selectedId).firstOrNull;
@@ -643,12 +861,85 @@ class _CollectionBrowserState extends ConsumerState<CollectionBrowser> {
                       ),
                     ),
                   const SizedBox(height: 4),
-                  Text(
-                    _count(group.items.length),
-                    style: TextStyle(
-                      color: themeTextSub(context),
-                      fontSize: 12,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _count(group.items.length),
+                          style: TextStyle(
+                            color: themeTextSub(context),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      if (widget.kind == CollectionKind.albums)
+                        PopupMenuButton<String>(
+                          tooltip: ref.tr('album_actions'),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 36,
+                            minHeight: 36,
+                          ),
+                          iconSize: 20,
+                          onSelected: (action) {
+                            if (action == 'settings') {
+                              _editAlbum(group);
+                            } else if (action == 'up') {
+                              _moveAlbum(groups, group.id, -1);
+                            } else if (action == 'down') {
+                              _moveAlbum(groups, group.id, 1);
+                            }
+                          },
+                          itemBuilder: (context) {
+                            final index = groups.indexWhere(
+                              (candidate) => candidate.id == group.id,
+                            );
+                            return [
+                              if (index > 0)
+                                PopupMenuItem(
+                                  value: 'up',
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.arrow_upward_rounded,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Text(ref.tr('collection_move_up')),
+                                    ],
+                                  ),
+                                ),
+                              if (index >= 0 && index < groups.length - 1)
+                                PopupMenuItem(
+                                  value: 'down',
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.arrow_downward_rounded,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Text(ref.tr('collection_move_down')),
+                                    ],
+                                  ),
+                                ),
+                              if (index > 0 ||
+                                  (index >= 0 && index < groups.length - 1))
+                                const PopupMenuDivider(),
+                              PopupMenuItem(
+                                value: 'settings',
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.tune_rounded, size: 20),
+                                    const SizedBox(width: 10),
+                                    Text(ref.tr('album_settings')),
+                                  ],
+                                ),
+                              ),
+                            ];
+                          },
+                        ),
+                    ],
                   ),
                 ],
               ),

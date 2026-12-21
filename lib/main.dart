@@ -49,17 +49,8 @@ class YureruApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (Platform.isAndroid) {
-      ref.listen<bool>(immersiveModeProvider, (_, immersive) {
-        SystemChrome.setPreferredOrientations(
-          immersive
-              ? const [
-                  DeviceOrientation.portraitUp,
-                  DeviceOrientation.landscapeLeft,
-                  DeviceOrientation.landscapeRight,
-                ]
-              : const [DeviceOrientation.portraitUp],
-        );
-      });
+      ref.listen<bool>(immersiveModeProvider, (_, _) => _syncOrientation(ref));
+      ref.listen<bool>(cinemaModeProvider, (_, _) => _syncOrientation(ref));
     }
     final activeLocale = ref.watch(activeLocaleProvider);
     final isRtl = ref.watch(isRtlProvider);
@@ -106,6 +97,20 @@ class YureruApp extends ConsumerWidget {
         );
       },
       home: const AppShell(),
+    );
+  }
+
+  void _syncOrientation(WidgetRef ref) {
+    final videoExpanded =
+        ref.read(immersiveModeProvider) || ref.read(cinemaModeProvider);
+    SystemChrome.setPreferredOrientations(
+      videoExpanded
+          ? const [
+              DeviceOrientation.portraitUp,
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight,
+            ]
+          : const [DeviceOrientation.portraitUp],
     );
   }
 }

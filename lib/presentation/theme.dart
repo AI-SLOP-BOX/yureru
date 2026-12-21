@@ -380,7 +380,7 @@ String displayTitle(String s) {
   return t;
 }
 
-/// Gradient thumbnail placeholder (no real frames extracted yet).
+/// Fallback artwork for media without a usable thumbnail or jacket image.
 class ThumbBox extends StatelessWidget {
   final String seed;
   final double size;

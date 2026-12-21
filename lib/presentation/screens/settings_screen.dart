@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_state.dart';
 import '../../ambient/video_lyrics_settings.dart';
@@ -1080,7 +1082,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 );
               },
             ),
-            trailing: const AppSvgIcon('chevron_right', size: 20),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: ref.tr('check_for_updates'),
+                  onPressed: () =>
+                      SettingsScreenActions.checkForUpdates(context, ref),
+                  icon: const Icon(Icons.system_update_alt_rounded),
+                ),
+                const AppSvgIcon('chevron_right', size: 20),
+              ],
+            ),
             contentPadding: const EdgeInsets.symmetric(horizontal: 16),
             onTap: () => SettingsScreenActions.openAbout(context),
           ),
@@ -1710,6 +1723,126 @@ class SettingsScreenActions {
       applicationName: info.appName,
       applicationVersion: '${info.version} (${info.buildNumber})',
     );
+  }
+
+  static Future<void> checkForUpdates(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final info = await packageInfo;
+    final releases = Uri.parse(
+      'https://api.github.com/repos/AI-SLOP-BOX/yureru/releases/latest',
+    );
+    HttpClient? client;
+    try {
+      client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      final request = await client.getUrl(releases);
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/vnd.github+json',
+      );
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Yureru/${info.version}',
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException('GitHub ${response.statusCode}');
+      }
+      final payload = jsonDecode(await response.transform(utf8.decoder).join());
+      if (payload is! Map || payload['tag_name'] is! String) {
+        throw const FormatException('Release information is missing.');
+      }
+      final tag = (payload['tag_name'] as String).replaceFirst(
+        RegExp(r'^v'),
+        '',
+      );
+      final expectedAsset = switch (Platform.operatingSystem) {
+        'macos' => 'Yureru-macos.dmg',
+        'windows' => 'Yureru-windows-x64.zip',
+        'linux' => 'yureru-linux-x86_64.flatpak',
+        'android' => 'Yureru-android.apk',
+        _ => null,
+      };
+      final assets = payload['assets'];
+      final assetUrl = expectedAsset == null || assets is! List
+          ? null
+          : assets
+                .whereType<Map>()
+                .where((asset) => asset['name'] == expectedAsset)
+                .map((asset) => asset['browser_download_url'])
+                .whereType<String>()
+                .firstOrNull;
+      final latest = tag.split('+').first;
+      final current = info.version.split('+').first;
+      final versionOrder = _compareVersions(latest, current);
+      final updateAvailable = versionOrder > 0;
+      if (!context.mounted) return;
+      bool? openRelease;
+      if (updateAvailable) {
+        openRelease = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(ref.tr('update_available')),
+            content: Text(
+              ref.tr('update_available_desc').replaceAll('{version}', tag),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: Text(ref.tr('cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: Text(ref.tr('open_downloads')),
+              ),
+            ],
+          ),
+        );
+      }
+      if (!context.mounted) return;
+      if (updateAvailable && openRelease == true) {
+        await launchUrl(
+          Uri.parse(
+            assetUrl ?? 'https://github.com/AI-SLOP-BOX/yureru/releases/latest',
+          ),
+          mode: LaunchMode.externalApplication,
+        );
+      } else if (!updateAvailable) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ref.tr(
+                versionOrder == 0
+                    ? 'app_is_up_to_date'
+                    : 'app_is_newer_than_release',
+              ),
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ref.tr('update_check_failed'))));
+      }
+    } finally {
+      client?.close(force: true);
+    }
+  }
+
+  static int _compareVersions(String left, String right) {
+    final a = left.split('.').map((part) => int.tryParse(part) ?? 0).toList();
+    final b = right.split('.').map((part) => int.tryParse(part) ?? 0).toList();
+    for (var i = 0; i < 3; i++) {
+      final av = i < a.length ? a[i] : 0;
+      final bv = i < b.length ? b[i] : 0;
+      if (av != bv) return av.compareTo(bv);
+    }
+    return 0;
   }
 
   static void openLicenses(BuildContext context) {
