@@ -6,6 +6,7 @@ import 'package:yureru/data/store.dart';
 import 'package:yureru/domain/models.dart';
 import 'package:yureru/playback/fake_engine.dart';
 import 'package:yureru/presentation/i18n.dart';
+import 'package:yureru/presentation/screens/playlists_screen.dart';
 import 'package:yureru/presentation/screens/playlist_detail_screen.dart';
 import 'package:yureru/presentation/theme.dart';
 
@@ -134,6 +135,54 @@ void main() {
     expect(
       tester.getTopLeft(find.text('Alpha')).dy,
       lessThan(tester.getTopLeft(find.text('Zulu')).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('playlist order menu moves a playlist without a drag grip', (
+    tester,
+  ) async {
+    final first = Playlist(id: 'first', name: 'First playlist', mediaIds: []);
+    final second = Playlist(
+      id: 'second',
+      name: 'Second playlist',
+      mediaIds: [],
+    );
+    final repository = InMemoryLibraryRepository();
+    final queue = _SeededQueueNotifier();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeLanguageCodeProvider.overrideWithValue('ja'),
+          repositoryProvider.overrideWithValue(repository),
+          libraryProvider.overrideWith(
+            (ref) => _SeededLibraryNotifier(
+              ref.read(repositoryProvider),
+              LibraryState(playlists: [first, second], loaded: true),
+            ),
+          ),
+          queueProvider.overrideWith((ref) => queue),
+          engineProvider.overrideWithValue(FakePlaybackEngine()),
+        ],
+        child: MaterialApp(
+          theme: yureruTheme(isDark: false),
+          home: const Scaffold(body: PlaylistsScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('≡をドラッグして順番変更'), findsNothing);
+    await tester.tap(find.byTooltip('メニュー').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('再生リストを上へ'));
+    await tester.pumpAndSettle();
+
+    expect(
+      ProviderScope.containerOf(
+        tester.element(find.byType(PlaylistsScreen)),
+      ).read(libraryProvider).playlists.map((playlist) => playlist.id),
+      ['second', 'first'],
     );
     expect(tester.takeException(), isNull);
   });
