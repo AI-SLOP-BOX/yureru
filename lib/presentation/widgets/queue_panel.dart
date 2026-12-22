@@ -118,6 +118,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
     required int index,
     required bool compact,
     required Color color,
+    required bool touchPlatform,
   }) {
     final child = MouseRegion(
       cursor: SystemMouseCursors.grab,
@@ -134,7 +135,9 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
         ),
       ),
     );
-    return ReorderableDragStartListener(index: index, child: child);
+    return touchPlatform
+        ? ReorderableDelayedDragStartListener(index: index, child: child)
+        : ReorderableDragStartListener(index: index, child: child);
   }
 
   @override
@@ -845,6 +848,11 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                       index: i,
                                       compact:
                                           compactQueue ||
+                                          defaultTargetPlatform ==
+                                              TargetPlatform.android ||
+                                          defaultTargetPlatform ==
+                                              TargetPlatform.iOS,
+                                      touchPlatform:
                                           defaultTargetPlatform ==
                                               TargetPlatform.android ||
                                           defaultTargetPlatform ==

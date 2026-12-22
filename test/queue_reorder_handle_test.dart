@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yureru/app_state.dart';
@@ -28,7 +29,11 @@ void main() {
   ) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() {
+      tester.view.reset();
+      debugDefaultTargetPlatformOverride = null;
+    });
 
     final media = [
       MediaItem(id: 'first', title: '最初', localPath: '/tmp/first.mp4'),
@@ -64,13 +69,27 @@ void main() {
     final secondHandle = find.byKey(const ValueKey('queue-reorder-handle-1'));
     expect(secondHandle, findsOneWidget);
     expect(tester.getSize(secondHandle), const Size(44, 44));
+    expect(
+      find.ancestor(
+        of: secondHandle,
+        matching: find.byType(ReorderableDelayedDragStartListener),
+      ),
+      findsOneWidget,
+    );
     final queueTabsBoundary = tester.widget<Container>(
       find.byKey(const ValueKey('queue-tabs-search-boundary')),
     );
     final boundaryDecoration = queueTabsBoundary.decoration! as BoxDecoration;
     expect(boundaryDecoration.color, isNotNull);
     expect(boundaryDecoration.border!.top.width, greaterThan(1));
-    await tester.drag(secondHandle, const Offset(0, -52));
+    final gesture = await tester.startGesture(
+      tester.getCenter(secondHandle),
+      kind: PointerDeviceKind.touch,
+    );
+    await tester.pump(const Duration(milliseconds: 520));
+    await gesture.moveBy(const Offset(0, -52));
+    await tester.pump();
+    await gesture.up();
     await tester.pumpAndSettle();
 
     expect(queue.state.queue, ['second', 'first', 'third']);

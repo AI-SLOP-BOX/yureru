@@ -10,6 +10,10 @@ import 'package:video_player/video_player.dart';
 /// audio clock running. The main engine seeks normally when scrubbing ends.
 class VideoScrubPreviewController extends ChangeNotifier {
   static const _nativePreviewChannel = MethodChannel('yureru/scrub_preview');
+  VideoScrubPreviewController({bool forceAndroidFramePreview = false})
+    : _forceAndroidFramePreview = forceAndroidFramePreview;
+
+  final bool _forceAndroidFramePreview;
   VideoPlayerController? _player;
   Timer? _seekTimer;
   Timer? _hideTimer;
@@ -30,14 +34,17 @@ class VideoScrubPreviewController extends ChangeNotifier {
 
   VideoPlayerController? get player => _player;
   bool get active => _active;
+  bool get _usesAndroidFramePreview =>
+      !kIsWeb && (_forceAndroidFramePreview || Platform.isAndroid);
   bool get _usesNativeFramePreview =>
-      !kIsWeb && (Platform.isMacOS || Platform.isAndroid);
+      !kIsWeb && (Platform.isMacOS || _usesAndroidFramePreview);
   bool get frameReady =>
       _usesNativeFramePreview ? _nativeFrame != null : _frameReady;
   Uint8List? get nativeFrame => _nativeFrame;
 
   bool get _isSupported =>
-      !kIsWeb && (Platform.isMacOS || Platform.isIOS || Platform.isAndroid);
+      !kIsWeb &&
+      (Platform.isMacOS || Platform.isIOS || _usesAndroidFramePreview);
 
   Future<void> prepare(String source, {Duration? position}) async {
     if (!_isSupported || source.startsWith('http')) return;
@@ -162,6 +169,21 @@ class VideoScrubPreviewController extends ChangeNotifier {
       _nativeFramePosition = null;
     }
     notifyListeners();
+    if (_usesAndroidFramePreview && _usesNativeFramePreview) {
+      // Don't decode a separate frame at the playback position before the
+      // first drag target. That extraction used to block the Android decoder
+      // queue, so the visible preview could lag a fast thumb movement by a
+      // full frame-decode cycle.
+      if (_source != source) {
+        _generation++;
+        _nativeFrame = null;
+        _nativeFramePosition = null;
+        _nativePrepared = false;
+        _source = source;
+      }
+      _scheduleSeek(_position, immediate: true);
+      return;
+    }
     await prepare(source, position: position);
     if (_source == source && _usesNativeFramePreview) {
       _scheduleSeek(_position, immediate: true);
