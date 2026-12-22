@@ -207,6 +207,22 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('phone player expands to cinema with an upward swipe', (
+    tester,
+  ) async {
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    await _settle(tester);
+
+    final controls = find.byKey(const ValueKey('compact-player-expand-swipe'));
+    expect(controls, findsOneWidget);
+    await tester.drag(controls, const Offset(0, -120));
+    await _settle(tester);
+
+    expect(container.read(cinemaModeProvider), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('cinema fullscreen keeps title and creator on screen', (
     tester,
   ) async {
