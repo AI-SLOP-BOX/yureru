@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'audio_effects_model.dart';
 import 'playback_engine.dart';
 
 /// Test double: no media_kit involved. Drives controller logic unit tests.
@@ -19,6 +20,17 @@ class FakePlaybackEngine implements PlaybackEngine {
   Future<void> selectSubtitleTrack(String? id) async {}
   @override
   Future<void> openSubtitleTrack(String path) async {}
+  @override
+  bool get supportsAudioTracks => false;
+  @override
+  Stream<List<PlaybackAudioTrack>> get audioTracksStream =>
+      const Stream.empty();
+  @override
+  List<PlaybackAudioTrack> get audioTracks => const [];
+  @override
+  Future<void> enableAudioTracks() async {}
+  @override
+  Future<void> selectAudioTrack(String? id) async {}
 
   PlaybackSource? loaded;
   int playCalls = 0, pauseCalls = 0;
@@ -170,6 +182,12 @@ class FakePlaybackEngine implements PlaybackEngine {
 
   @override
   Future<void> setEqualizerGains(List<double> gains) async {}
+
+  @override
+  bool get supportsAudioEffects => false;
+
+  @override
+  Future<void> setAudioEffects(AudioEffectsSettings settings) async {}
 
   @override
   Future<void> setVolumeNormalizationEnabled(bool enabled) async {}

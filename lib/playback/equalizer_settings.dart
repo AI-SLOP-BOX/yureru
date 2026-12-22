@@ -120,13 +120,19 @@ class EqualizerNotifier extends StateNotifier<AsyncValue<EqualizerSettings>> {
     final revision = ++_updateRevision;
     state = AsyncData(settings);
     final write = _updateQueue.then((_) async {
+      // Slider drags can generate many updates per second. Skip queued values
+      // that have already been superseded instead of replaying every old EQ
+      // curve through the native filter chain.
+      if (revision != _updateRevision) return;
       final prefs = await SharedPreferences.getInstance();
+      if (revision != _updateRevision) return;
       if (!await prefs.setString(
         preferenceKey,
         jsonEncode(settings.toJson()),
       )) {
         throw StateError('Could not save equalizer preference');
       }
+      if (revision != _updateRevision) return;
       await _apply(settings);
     });
     _updateQueue = write.catchError((Object _) {});

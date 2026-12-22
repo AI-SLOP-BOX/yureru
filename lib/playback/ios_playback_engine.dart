@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player_pip/index.dart' as vp;
 
 import 'media_kit_engine.dart';
+import 'audio_effects_model.dart';
 import 'playback_engine.dart';
 import 'pip_artwork_movie.dart';
 
@@ -35,11 +36,16 @@ class IosPlaybackEngine implements PlaybackEngine {
   final _playing = StreamController<bool>.broadcast();
   final _subtitleTracksController =
       StreamController<List<PlaybackSubtitleTrack>>.broadcast();
+  final _audioTracksController =
+      StreamController<List<PlaybackAudioTrack>>.broadcast();
   List<PlaybackSubtitleTrack> _subtitleTracks = const [];
+  List<PlaybackAudioTrack> _audioTracks = const [];
   void Function()? _onEnded;
   bool _didComplete = false;
   bool _switchingToFallback = false;
   bool _normalizationEnabled = false;
+  List<double> _equalizerGains = const [0, 0, 0, 0, 0];
+  AudioEffectsSettings _audioEffects = const AudioEffectsSettings();
   int _sourceEpoch = 0;
   int _timelineOffsetMs = 0;
   String? _pictureInPictureFailure;
@@ -79,7 +85,10 @@ class IosPlaybackEngine implements PlaybackEngine {
     _snapshot = const PlaybackSnapshot();
     _snapshots.add(_snapshot);
 
-    if (_normalizationEnabled || !_isAvFoundationCandidate(source.uri)) {
+    if (_normalizationEnabled ||
+        !_audioEffects.isFlat ||
+        _equalizerGains.any((gain) => gain.abs() >= 0.05) ||
+        !_isAvFoundationCandidate(source.uri)) {
       await _loadWithMediaKit(source, autoplay: autoplay);
       return;
     }
@@ -141,12 +150,20 @@ class IosPlaybackEngine implements PlaybackEngine {
         _subtitleTracks = tracks;
         _subtitleTracksController.add(tracks);
       }),
+      fallback.audioTracksStream.listen((tracks) {
+        _audioTracks = tracks;
+        _audioTracksController.add(tracks);
+      }),
     ]);
     _subtitleTracks = fallback.subtitleTracks;
     _subtitleTracksController.add(_subtitleTracks);
+    _audioTracks = fallback.audioTracks;
+    _audioTracksController.add(_audioTracks);
     await fallback.setVolume(_volume);
     await fallback.setSpeed(_speed);
     await fallback.setVolumeNormalizationEnabled(_normalizationEnabled);
+    await fallback.setAudioEffects(_audioEffects);
+    await fallback.setEqualizerGains(_equalizerGains);
     fallback.setAmbientFrameSource(_ambientFrameSource);
     await fallback.load(source, autoplay: autoplay);
   }
@@ -257,6 +274,10 @@ class IosPlaybackEngine implements PlaybackEngine {
     _fallback = null;
     await fallback?.dispose();
     _subtitleTracks = const [];
+    _audioTracks = const [];
+    if (!_audioTracksController.isClosed) {
+      _audioTracksController.add(_audioTracks);
+    }
     if (!_subtitleTracksController.isClosed) {
       _subtitleTracksController.add(_subtitleTracks);
     }
@@ -272,7 +293,28 @@ class IosPlaybackEngine implements PlaybackEngine {
   @override
   List<PlaybackSubtitleTrack> get subtitleTracks => _subtitleTracks;
 
-  Future<PlaybackEngine?> _ensureSubtitleEngine() async {
+  @override
+  bool get supportsAudioTracks => true;
+
+  @override
+  Stream<List<PlaybackAudioTrack>> get audioTracksStream =>
+      _audioTracksController.stream;
+
+  @override
+  List<PlaybackAudioTrack> get audioTracks => _audioTracks;
+
+  @override
+  Future<void> enableAudioTracks() async {
+    await _ensureMediaKitEngine();
+  }
+
+  @override
+  Future<void> selectAudioTrack(String? id) async {
+    final fallback = await _ensureMediaKitEngine();
+    await fallback?.selectAudioTrack(id);
+  }
+
+  Future<PlaybackEngine?> _ensureMediaKitEngine() async {
     var fallback = _fallback;
     if (fallback != null) return fallback;
     final controller = _controller;
@@ -283,18 +325,18 @@ class IosPlaybackEngine implements PlaybackEngine {
 
   @override
   Future<void> enableSubtitleTracks() async {
-    await _ensureSubtitleEngine();
+    await _ensureMediaKitEngine();
   }
 
   @override
   Future<void> selectSubtitleTrack(String? id) async {
-    final fallback = await _ensureSubtitleEngine();
+    final fallback = await _ensureMediaKitEngine();
     await fallback?.selectSubtitleTrack(id);
   }
 
   @override
   Future<void> openSubtitleTrack(String path) async {
-    final fallback = await _ensureSubtitleEngine();
+    final fallback = await _ensureMediaKitEngine();
     await fallback?.openSubtitleTrack(path);
   }
 
@@ -370,11 +412,56 @@ class IosPlaybackEngine implements PlaybackEngine {
   bool get supportsVolumeNormalization => true;
 
   @override
-  bool get supportsEqualizer => _fallback?.supportsEqualizer ?? false;
+  bool get supportsEqualizer => true;
 
   @override
-  Future<void> setEqualizerGains(List<double> gains) =>
-      _fallback?.setEqualizerGains(gains) ?? Future.value();
+  Future<void> setEqualizerGains(List<double> gains) async {
+    final previous = _equalizerGains;
+    final next = List<double>.from(gains);
+    _equalizerGains = next;
+    try {
+      final fallback = _fallback;
+      if (fallback != null) {
+        await fallback.setEqualizerGains(next);
+        return;
+      }
+      if (next.any((gain) => gain.abs() >= 0.05)) {
+        final controller = _controller;
+        if (controller != null) {
+          await _switchToMediaKit(controller);
+          await _fallback?.setEqualizerGains(next);
+        }
+      }
+    } catch (_) {
+      _equalizerGains = previous;
+      rethrow;
+    }
+  }
+
+  @override
+  bool get supportsAudioEffects => true;
+
+  @override
+  Future<void> setAudioEffects(AudioEffectsSettings settings) async {
+    final previous = _audioEffects;
+    _audioEffects = settings;
+    try {
+      if (settings.isFlat && _fallback == null) return;
+      final fallback = _fallback;
+      if (fallback != null) {
+        await fallback.setAudioEffects(settings);
+        return;
+      }
+      final controller = _controller;
+      if (!settings.isFlat && controller != null) {
+        await _switchToMediaKit(controller);
+        await _fallback?.setAudioEffects(settings);
+      }
+    } catch (_) {
+      _audioEffects = previous;
+      rethrow;
+    }
+  }
 
   @override
   Future<void> setVolumeNormalizationEnabled(bool enabled) async {
@@ -793,6 +880,7 @@ class IosPlaybackEngine implements PlaybackEngine {
     await _positions.close();
     await _durations.close();
     await _playing.close();
+    await _audioTracksController.close();
   }
 
   @override

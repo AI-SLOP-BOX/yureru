@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app_state.dart';
 import '../../playback/equalizer_settings.dart';
+import '../../playback/audio_effects_model.dart';
 import '../i18n.dart';
 import '../theme.dart';
 import '../widgets/semantics_safe_slider.dart';
@@ -23,14 +24,17 @@ class EqualizerScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(equalizerProvider);
+    final effectsState = ref.watch(audioEffectsProvider);
     final supports = ref.watch(engineProvider).supportsEqualizer;
+    final supportsEffects = ref.watch(engineProvider).supportsAudioEffects;
     final settings = state.valueOrNull ?? const EqualizerSettings();
+    final effects = effectsState.valueOrNull ?? const AudioEffectsSettings();
 
     Future<void> update(EqualizerSettings next) =>
         ref.read(equalizerProvider.notifier).update(next);
 
     return Scaffold(
-      appBar: AppBar(title: Text(ref.tr('equalizer'))),
+      appBar: AppBar(title: Text(ref.tr('audio_settings_title'))),
       body: ListView(
         children: [
           SwitchListTile.adaptive(
@@ -160,8 +164,133 @@ class EqualizerScreen extends ConsumerWidget {
               ),
             ),
           ],
+          const Divider(height: 24),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              ref.tr('audio_space_title'),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Text(
+              ref.tr('audio_space_desc'),
+              style: TextStyle(color: themeTextSub(context)),
+            ),
+          ),
+          if (supportsEffects) ...[
+            _AudioEffectSlider(
+              title: ref.tr('audio_stereo_width'),
+              value: effects.stereoWidth,
+              min: -0.5,
+              max: 0.5,
+              divisions: 20,
+              label: '${(effects.stereoWidth * 100).round()}%',
+              onChanged: (value) => unawaited(
+                ref
+                    .read(audioEffectsProvider.notifier)
+                    .update(effects.copyWith(stereoWidth: value)),
+              ),
+            ),
+            _AudioEffectSlider(
+              title: ref.tr('audio_headphone_crossfeed'),
+              value: effects.headphoneCrossfeed,
+              min: 0,
+              max: 1,
+              divisions: 20,
+              label: '${(effects.headphoneCrossfeed * 100).round()}%',
+              onChanged: (value) => unawaited(
+                ref
+                    .read(audioEffectsProvider.notifier)
+                    .update(effects.copyWith(headphoneCrossfeed: value)),
+              ),
+            ),
+            _AudioEffectSlider(
+              title: ref.tr('audio_balance'),
+              value: effects.balance,
+              min: -1,
+              max: 1,
+              divisions: 40,
+              label: effects.balance.abs() < 0.025
+                  ? ref.tr('audio_center')
+                  : '${effects.balance < 0 ? ref.tr('audio_left') : ref.tr('audio_right')} '
+                        '${(effects.balance.abs() * 100).round()}%',
+              onChanged: (value) => unawaited(
+                ref
+                    .read(audioEffectsProvider.notifier)
+                    .update(effects.copyWith(balance: value)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: effects.isFlat
+                      ? null
+                      : () => unawaited(
+                          ref
+                              .read(audioEffectsProvider.notifier)
+                              .update(const AudioEffectsSettings()),
+                        ),
+                  icon: const Icon(Icons.restart_alt_rounded),
+                  label: Text(ref.tr('audio_effects_reset')),
+                ),
+              ),
+            ),
+          ] else
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(ref.tr('equalizer_unsupported')),
+            ),
         ],
       ),
     );
   }
+}
+
+class _AudioEffectSlider extends StatelessWidget {
+  const _AudioEffectSlider({
+    required this.title,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final String title;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String label;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(title)),
+            Text(label, style: TextStyle(color: themeTextSub(context))),
+          ],
+        ),
+        semanticsSafeSlider(
+          Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+          ),
+        ),
+      ],
+    ),
+  );
 }

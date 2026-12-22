@@ -15,6 +15,8 @@ import 'playback/playback_engine.dart';
 import 'playback/media_kit_engine.dart';
 import 'playback/ios_playback_engine.dart';
 import 'playback/audio_settings.dart';
+import 'playback/audio_effects.dart';
+import 'playback/audio_effects_model.dart';
 import 'extensions/extension_runtime.dart';
 
 // Preserve existing imports while features can depend on their own modules.
@@ -36,6 +38,11 @@ final audioSettingsProvider =
     StateNotifierProvider<AudioSettingsNotifier, AsyncValue<bool>>(
       (ref) => AudioSettingsNotifier(ref.watch(engineProvider)),
     );
+final audioEffectsProvider =
+    StateNotifierProvider<
+      AudioEffectsNotifier,
+      AsyncValue<AudioEffectsSettings>
+    >((ref) => AudioEffectsNotifier(ref.watch(engineProvider)));
 
 final libraryProvider = StateNotifierProvider<LibraryNotifier, LibraryState>((
   ref,

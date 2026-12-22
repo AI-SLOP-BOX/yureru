@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
 import 'app_state.dart';
+import 'playback/equalizer_settings.dart';
 import 'presentation/i18n.dart';
 import 'presentation/shell.dart';
 import 'presentation/theme.dart';
@@ -41,7 +42,51 @@ Future<void> main(List<String> args) async {
     await runDetachedPipWindow(childWindowArguments);
     return;
   }
-  runApp(const ProviderScope(child: YureruApp()));
+  runApp(
+    const ProviderScope(child: AudioPreferencesBootstrap(child: YureruApp())),
+  );
+}
+
+/// Loads persisted audio processing settings before the first screen can
+/// trigger playback. The engine stores these values before its player exists,
+/// so the first decoded samples use the same settings as later playback.
+class AudioPreferencesBootstrap extends ConsumerStatefulWidget {
+  const AudioPreferencesBootstrap({required this.child, super.key});
+
+  final Widget child;
+
+  @override
+  ConsumerState<AudioPreferencesBootstrap> createState() =>
+      _AudioPreferencesBootstrapState();
+}
+
+class _AudioPreferencesBootstrapState
+    extends ConsumerState<AudioPreferencesBootstrap> {
+  late final Future<void> _ready;
+
+  @override
+  void initState() {
+    super.initState();
+    _ready = _loadAudioPreferences();
+  }
+
+  Future<void> _loadAudioPreferences() async {
+    await ref.read(audioSettingsProvider.notifier).ready;
+    await ref.read(audioEffectsProvider.notifier).ready;
+    await ref.read(equalizerProvider.notifier).ready;
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<void>(
+    future: _ready,
+    builder: (context, snapshot) =>
+        snapshot.connectionState == ConnectionState.done
+        ? widget.child
+        : const MaterialApp(
+            debugShowCheckedModeBanner: false,
+            home: Scaffold(body: Center(child: CircularProgressIndicator())),
+          ),
+  );
 }
 
 class YureruApp extends ConsumerWidget {

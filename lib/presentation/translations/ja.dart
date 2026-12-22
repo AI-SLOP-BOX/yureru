@@ -2,6 +2,9 @@
 
 const Map<String, String> jaBase = {
   'subtitle_tracks': '字幕',
+  'audio_tracks': '音声トラック',
+  'audio_tracks_none': '切り替え可能な音声トラックはありません。',
+  'audio_off': '音声をオフ',
   'subtitle_off': '字幕をオフ',
   'find_embedded_subtitles': '動画内の字幕を読み込む',
   'open_subtitle_file': '字幕ファイルを開く',
@@ -415,6 +418,18 @@ const Map<String, String> jaFeature = {
   'equalizer_bass': '低音強め',
   'equalizer_vocal': 'ボーカル',
   'equalizer_treble': '高音強め',
+  'audio_settings_title': '音質・音響設定',
+  'audio_settings_desc': 'イコライザー、音量差、ステレオ空間感を調整します',
+  'audio_space_title': '空間感・左右バランス',
+  'audio_space_desc':
+      'ステレオの広がりとヘッドホンのクロスフィードを調整します。HRTFによる3D立体音響やDolby Atmosのデコードには対応していません。',
+  'audio_stereo_width': 'ステレオの広がり',
+  'audio_headphone_crossfeed': 'ヘッドホンのクロスフィード',
+  'audio_balance': '左右バランス',
+  'audio_center': '中央',
+  'audio_left': '左',
+  'audio_right': '右',
+  'audio_effects_reset': '空間効果をリセット',
   'volume_normalization': '音量のばらつきを抑える',
   'normalization_desc': '再生中に曲ごとの音量差をリアルタイムで抑えます。',
   'normalization_unsupported': 'この再生方式では利用できません。',

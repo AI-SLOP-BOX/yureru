@@ -931,8 +931,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           ListTile(
             leading: const Icon(Icons.tune_rounded),
-            title: Text(ref.tr('equalizer')),
-            subtitle: Text(ref.tr('equalizer_desc')),
+            title: Text(ref.tr('audio_settings_title')),
+            subtitle: Text(ref.tr('audio_settings_desc')),
             trailing: const AppSvgIcon('chevron_right', size: 20),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(builder: (_) => const EqualizerScreen()),

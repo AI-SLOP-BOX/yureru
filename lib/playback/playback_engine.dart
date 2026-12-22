@@ -1,5 +1,7 @@
 import 'dart:ui' as ui;
 
+import 'audio_effects_model.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
@@ -30,6 +32,18 @@ class PlaybackSubtitleTrack {
     required this.id,
     required this.label,
     this.external = false,
+    this.selected = false,
+  });
+}
+
+class PlaybackAudioTrack {
+  final String id;
+  final String label;
+  final bool selected;
+
+  const PlaybackAudioTrack({
+    required this.id,
+    required this.label,
     this.selected = false,
   });
 }
@@ -71,6 +85,12 @@ abstract class PlaybackEngine {
   Future<void> enableSubtitleTracks() async {}
   Future<void> selectSubtitleTrack(String? id) async {}
   Future<void> openSubtitleTrack(String path) async {}
+  bool get supportsAudioTracks => false;
+  Stream<List<PlaybackAudioTrack>> get audioTracksStream =>
+      const Stream.empty();
+  List<PlaybackAudioTrack> get audioTracks => const [];
+  Future<void> enableAudioTracks() async {}
+  Future<void> selectAudioTrack(String? id) async {}
 
   /// Back-compat: open by id + path-or-url.
   Future<void> open(String mediaId, String pathOrUrl) =>
@@ -95,6 +115,14 @@ abstract class PlaybackEngine {
   /// Whether this backend can apply a multi-band audio equalizer.
   bool get supportsEqualizer => false;
   Future<void> setEqualizerGains(List<double> gains) async {}
+
+  /// Whether this backend can process optional stereo audio effects.
+  bool get supportsAudioEffects => false;
+  Future<void> setAudioEffects(AudioEffectsSettings settings) async {
+    if (!settings.isFlat) {
+      throw UnsupportedError('Stereo audio effects are unavailable');
+    }
+  }
 
   /// Enable or disable video track (for audio-only / battery saving mode)
   Future<void> setVideoTrackEnabled(bool enabled) async {}

@@ -13,6 +13,8 @@ import '../../platform/desktop_pip_platform.dart';
 import '../../platform/desktop_pip_trace.dart';
 import '../../playback/playback_controller.dart';
 import '../../playback/playback_engine.dart';
+import '../../playback/audio_effects_model.dart';
+import '../../playback/equalizer_settings.dart';
 import '../i18n.dart';
 import 'pip_window_icon.dart';
 
@@ -143,6 +145,7 @@ class _PictureInPictureButtonState
                 'trimEndMs': trimEndMs,
                 'speed': container.read(queueProvider).speed,
                 'volume': container.read(volumeProvider),
+                ..._audioProcessingState(),
                 'aspectRatio': aspectRatio,
                 'videoWidth': videoSize?.width,
                 'videoHeight': videoSize?.height,
@@ -377,6 +380,22 @@ class _PictureInPictureButtonState
     }
   }
 
+  Map<String, Object?> _audioProcessingState() {
+    final effects =
+        ref.read(audioEffectsProvider).valueOrNull ??
+        const AudioEffectsSettings();
+    final equalizer =
+        ref.read(equalizerProvider).valueOrNull ?? const EqualizerSettings();
+    return {
+      'normalizationEnabled':
+          ref.read(audioSettingsProvider).valueOrNull ?? false,
+      'audioEffects': effects.toJson(),
+      'equalizerGains': equalizer.enabled
+          ? equalizer.gains
+          : const [0, 0, 0, 0, 0],
+    };
+  }
+
   Future<void> _restore() async {
     if (_starting) return;
     setState(() => _starting = true);
@@ -556,6 +575,21 @@ class _PictureInPictureButtonState
     }
     final normalizationEnabled =
         ref.watch(audioSettingsProvider).valueOrNull ?? false;
+    ref.listen(audioSettingsProvider, (_, _) {
+      unawaited(
+        DesktopPipWindowBridge.instance.update(_audioProcessingState()),
+      );
+    });
+    ref.listen(audioEffectsProvider, (_, _) {
+      unawaited(
+        DesktopPipWindowBridge.instance.update(_audioProcessingState()),
+      );
+    });
+    ref.listen(equalizerProvider, (_, _) {
+      unawaited(
+        DesktopPipWindowBridge.instance.update(_audioProcessingState()),
+      );
+    });
     final isPipActive =
         ref.watch(pictureInPictureProvider) ||
         ref.watch(nativeSystemPictureInPictureProvider);

@@ -12,6 +12,7 @@ import 'package:window_manager/window_manager.dart';
 import 'desktop_pip_platform.dart';
 import 'desktop_pip_trace.dart';
 import '../playback/media_kit_engine.dart';
+import '../playback/audio_effects_model.dart';
 import '../playback/playback_engine.dart';
 import '../presentation/widgets/pip_window_icon.dart';
 import '../presentation/widgets/semantics_safe_slider.dart';
@@ -1166,6 +1167,30 @@ class _DetachedPipPlayerState extends State<_DetachedPipPlayer> {
   int get _positionMs => (_state['positionMs'] as num?)?.toInt() ?? 0;
   int get _durationMs => (_state['durationMs'] as num?)?.toInt() ?? 0;
 
+  Future<void> _applyAudioProcessing(
+    MediaKitPlaybackEngine engine,
+    Map<String, Object?> state,
+  ) async {
+    if (engine.supportsVolumeNormalization) {
+      await engine.setVolumeNormalizationEnabled(
+        state['normalizationEnabled'] == true,
+      );
+    }
+    await engine.setAudioEffects(
+      AudioEffectsSettings.fromJson(state['audioEffects']),
+    );
+    final rawGains = state['equalizerGains'];
+    final gains = rawGains is List
+        ? [
+            for (final value in rawGains.take(5))
+              if (value is num) value.toDouble(),
+          ]
+        : const <double>[];
+    await engine.setEqualizerGains(
+      gains.length == 5 ? gains : const [0, 0, 0, 0, 0],
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1295,6 +1320,9 @@ class _DetachedPipPlayerState extends State<_DetachedPipPlayer> {
       );
       await windowManager.setAlwaysOnTop(true);
       await windowManager.show();
+      if (widget.windowBehavior.isCollapsed.value) {
+        await widget.windowBehavior.expand();
+      }
       final engine = _engine;
       final sourceChanged =
           _loadedMediaId != _mediaId ||
@@ -1325,6 +1353,20 @@ class _DetachedPipPlayerState extends State<_DetachedPipPlayer> {
           }
         }
       }
+      final ratio = (_state['aspectRatio'] as num?)?.toDouble();
+      if (ratio != null && ratio.isFinite && ratio > 0) {
+        widget.windowBehavior.videoAspectRatio = ratio;
+      }
+      // A reused PiP window can keep the previous media's size and native
+      // texture buffer when the media ID is unchanged. Recompute both on
+      // every resume so a prior large/collapsed window cannot leave stale
+      // black regions around the video.
+      _videoSurfaceEngine = null;
+      _videoSurface = null;
+      await _applyVideoSize(_state);
+      _videoOutputWidth = null;
+      _videoOutputHeight = null;
+      await _updateVideoOutputSizeFromWindow();
       if (mounted) setState(() => _transitionPresented = true);
       traceDetachedPip(
         'existing child window shown; player ready=${_engine?.snapshot.initialized == true}',
@@ -1409,6 +1451,12 @@ class _DetachedPipPlayerState extends State<_DetachedPipPlayer> {
         next['positionMs'] = currentPosition;
       }
     }
+    final audioProcessingChanged =
+        _state['normalizationEnabled'] != next['normalizationEnabled'] ||
+        jsonEncode(_state['audioEffects'] ?? const {}) !=
+            jsonEncode(next['audioEffects'] ?? const {}) ||
+        jsonEncode(_state['equalizerGains'] ?? const []) !=
+            jsonEncode(next['equalizerGains'] ?? const []);
     if (sourceChanged) {
       next['videoWidth'] = incoming['videoWidth'];
       next['videoHeight'] = incoming['videoHeight'];
@@ -1454,6 +1502,10 @@ class _DetachedPipPlayerState extends State<_DetachedPipPlayer> {
         }
       }
     } else {
+      final engine = _engine;
+      if (audioProcessingChanged && engine != null) {
+        await _applyAudioProcessing(engine, next);
+      }
       if ((ratioChanged || videoSizeChanged) &&
           !widget.windowBehavior.isCollapsed.value) {
         await _applyVideoSize(next);
@@ -1580,6 +1632,7 @@ class _DetachedPipPlayerState extends State<_DetachedPipPlayer> {
       }
     });
     try {
+      await _applyAudioProcessing(engine, requestedState);
       await engine.setVolume(
         ((requestedState['volume'] as num?)?.toDouble() ?? 1).clamp(0.0, 1.0),
       );
@@ -1877,6 +1930,11 @@ class _DetachedPipPlayerState extends State<_DetachedPipPlayer> {
     final engine = _engine;
     if (engine == null || !engine.snapshot.initialized) return;
     unawaited(() async {
+      _videoSurfaceEngine = null;
+      _videoSurface = null;
+      _videoOutputWidth = null;
+      _videoOutputHeight = null;
+      if (mounted) setState(() {});
       await engine.setVideoTrackEnabled(!_artworkMode);
       await _applyVideoSize(_state);
       await _updateVideoOutputSizeFromWindow();
@@ -1894,6 +1952,8 @@ class _DetachedPipPlayerState extends State<_DetachedPipPlayer> {
     if (engine != null && !_artworkMode) {
       await engine.setVideoTrackEnabled(false);
     }
+    _videoOutputWidth = null;
+    _videoOutputHeight = null;
   }
 
   Future<void> _updateVideoOutputSizeFromWindow() async {

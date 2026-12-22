@@ -7,6 +7,15 @@ import 'package:yureru/playback/playback_engine.dart';
 
 class _StreamingEngine extends FakePlaybackEngine {
   final updates = StreamController<PlaybackSnapshot>.broadcast();
+  List<double> equalizerGains = const [];
+
+  @override
+  bool get supportsEqualizer => true;
+
+  @override
+  Future<void> setEqualizerGains(List<double> gains) async {
+    equalizerGains = List<double>.from(gains);
+  }
 
   @override
   Stream<PlaybackSnapshot> get snapshots => updates.stream;
@@ -56,6 +65,25 @@ void main() {
       for (final subscription in subscriptions) {
         await subscription.cancel();
       }
+      await engine.dispose();
+    },
+  );
+
+  test(
+    'saved iOS equalizer settings select and configure the fallback',
+    () async {
+      late _StreamingEngine backend;
+      final engine = IosPlaybackEngine(
+        fallbackFactory: () => backend = _StreamingEngine(),
+      );
+      const gains = [4.0, 2.0, 0.0, -1.0, -2.0];
+
+      await engine.setEqualizerGains(gains);
+      await engine.load(
+        const PlaybackSource(mediaId: 'equalized', uri: '/test/equalized.mp4'),
+      );
+
+      expect(backend.equalizerGains, gains);
       await engine.dispose();
     },
   );

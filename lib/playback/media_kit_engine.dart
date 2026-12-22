@@ -11,6 +11,7 @@ import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
 import 'package:path_provider/path_provider.dart';
 import 'ambient_colors.dart';
+import 'audio_effects_model.dart';
 import '../platform/desktop_pip_trace.dart';
 import 'playback_engine.dart';
 import 'pip_artwork_movie.dart';
@@ -45,8 +46,12 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   final _playing = StreamController<bool>.broadcast();
   final _subtitleTracksController =
       StreamController<List<PlaybackSubtitleTrack>>.broadcast();
+  final _audioTracksController =
+      StreamController<List<PlaybackAudioTrack>>.broadcast();
   List<PlaybackSubtitleTrack> _subtitleTracks = const [];
+  List<PlaybackAudioTrack> _audioTracks = const [];
   List<mk.SubtitleTrack> _embeddedSubtitleTracks = const [];
+  List<mk.AudioTrack> _embeddedAudioTracks = const [];
   final Map<String, String> _externalSubtitlePaths = {};
   String? _selectedSubtitleTrackId;
   void Function()? _onEnded;
@@ -60,7 +65,9 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
   double _rate = 1.0;
   double _volume = 1.0;
   bool _normalizationEnabled = false;
+  Future<void> _audioFilterQueue = Future<void>.value();
   List<double>? _equalizerGains;
+  AudioEffectsSettings _audioEffects = const AudioEffectsSettings();
   bool _detachedPipActive = false;
   Future<void> Function(Duration position)? _detachedPipSeekHandler;
   Future<void> Function(bool playing)? _detachedPipPlaybackHandler;
@@ -172,8 +179,6 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     final p = mk.Player();
     _player = p;
     p.setVolume(_volume * 100); // media_kit uses 0..100
-    final gains = _equalizerGains;
-    if (gains != null) unawaited(_applyEqualizer(gains));
     _subs.add(
       p.stream.log.listen((entry) {
         if (entry.level == 'error') {
@@ -189,6 +194,9 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     );
     _subs.add(
       p.stream.tracks.listen((tracks) {
+        _embeddedAudioTracks = tracks.audio
+            .where((track) => track.id != 'auto' && track.id != 'no')
+            .toList(growable: false);
         _embeddedSubtitleTracks = tracks.subtitle
             .where((track) => track.id != 'auto' && track.id != 'no')
             .toList(growable: false);
@@ -197,6 +205,7 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     );
     _subs.add(
       p.stream.track.listen((track) {
+        _publishAudioTracks(p);
         if (track.subtitle.id == 'no') {
           _selectedSubtitleTrackId = null;
         } else {
@@ -398,6 +407,11 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     _timelineOffsetMs = source.timelineOffset.inMilliseconds;
     _completedFired = false;
     _embeddedSubtitleTracks = const [];
+    _embeddedAudioTracks = const [];
+    _audioTracks = const [];
+    if (!_audioTracksController.isClosed) {
+      _audioTracksController.add(_audioTracks);
+    }
     _externalSubtitlePaths.clear();
     _externalSubtitleLabels.clear();
     _selectedSubtitleTrackId = null;
@@ -406,6 +420,17 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     _ambientGeometry = null;
     _replaceAmbientMatteFrame(null);
     final p = _ensurePlayer();
+    // Apply saved processing before opening a source. Asynchronous filter
+    // setup during player creation could let the first audio packets escape
+    // without the user's EQ or stereo settings.
+    await setEqualizerGains(_equalizerGains ?? const [0, 0, 0, 0, 0]);
+    try {
+      await setAudioEffects(_audioEffects);
+    } catch (error) {
+      // Audio processing is optional. A rejected filter must not prevent the
+      // media itself from playing.
+      debugPrint('media_kit: could not apply saved audio effects: $error');
+    }
     if (Platform.isMacOS && p.platform is mk.NativePlayer) {
       // media_kit enables libmpv's disk packet cache unconditionally. The
       // cache temp file is not available in this sandboxed macOS app, causing
@@ -579,6 +604,39 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     return parts.isEmpty ? 'Subtitle' : parts.join(' · ');
   }
 
+  String _audioTrackLabel(mk.AudioTrack track) {
+    final parts = <String>[];
+    if (track.title?.trim().isNotEmpty == true) parts.add(track.title!.trim());
+    if (track.language?.trim().isNotEmpty == true &&
+        !parts.contains(track.language)) {
+      parts.add(track.language!.trim());
+    }
+    final channels = track.channels?.trim();
+    if (channels?.isNotEmpty == true) parts.add(channels!);
+    if (parts.isEmpty && track.codec?.trim().isNotEmpty == true) {
+      parts.add(track.codec!.trim().toUpperCase());
+    }
+    if (parts.isEmpty && track.id == _player?.state.track.audio.id) {
+      return 'Audio ${track.id}';
+    }
+    return parts.isEmpty ? 'Audio ${track.id}' : parts.join(' · ');
+  }
+
+  void _publishAudioTracks(mk.Player? player) {
+    final selected = player?.state.track.audio.id;
+    _audioTracks = List.unmodifiable([
+      for (final track in _embeddedAudioTracks)
+        PlaybackAudioTrack(
+          id: track.id,
+          label: _audioTrackLabel(track),
+          selected: track.id == selected,
+        ),
+    ]);
+    if (!_audioTracksController.isClosed) {
+      _audioTracksController.add(_audioTracks);
+    }
+  }
+
   Future<void> _loadAdjacentSubtitleTracks(
     mk.Player player,
     String sourceUri,
@@ -649,6 +707,36 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
 
   @override
   List<PlaybackSubtitleTrack> get subtitleTracks => _subtitleTracks;
+
+  @override
+  bool get supportsAudioTracks => true;
+
+  @override
+  Stream<List<PlaybackAudioTrack>> get audioTracksStream =>
+      _audioTracksController.stream;
+
+  @override
+  List<PlaybackAudioTrack> get audioTracks => _audioTracks;
+
+  @override
+  Future<void> enableAudioTracks() async {}
+
+  @override
+  Future<void> selectAudioTrack(String? id) async {
+    final player = _player;
+    if (player == null) return;
+    if (id == null) {
+      await player.setAudioTrack(mk.AudioTrack.no());
+    } else {
+      for (final track in _embeddedAudioTracks) {
+        if (track.id == id) {
+          await player.setAudioTrack(track);
+          break;
+        }
+      }
+    }
+    _publishAudioTracks(player);
+  }
 
   @override
   Future<void> enableSubtitleTracks() async {}
@@ -742,6 +830,12 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
 
   @override
   Future<void> setVolumeNormalizationEnabled(bool enabled) async {
+    return _queueAudioFilterUpdate(
+      () => _setVolumeNormalizationEnabled(enabled),
+    );
+  }
+
+  Future<void> _setVolumeNormalizationEnabled(bool enabled) async {
     if (enabled && !supportsVolumeNormalization) {
       throw UnsupportedError(
         'Volume normalization is unavailable in the macOS media backend',
@@ -764,8 +858,11 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
 
   @override
   Future<void> setEqualizerGains(List<double> gains) async {
-    _equalizerGains = List<double>.from(gains);
-    await _applyEqualizer(gains);
+    final next = List<double>.from(gains);
+    await _queueAudioFilterUpdate(() async {
+      await _applyEqualizer(next);
+      _equalizerGains = next;
+    });
   }
 
   Future<void> _applyEqualizer(List<double> gains) async {
@@ -792,6 +889,59 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
     } catch (_) {
       // An unsupported backend must not stop playback.
     }
+  }
+
+  @override
+  bool get supportsAudioEffects => true;
+
+  @override
+  Future<void> setAudioEffects(AudioEffectsSettings settings) async {
+    await _queueAudioFilterUpdate(() async {
+      await _applyAudioEffects(settings);
+      _audioEffects = settings;
+    });
+  }
+
+  Future<void> _applyAudioEffects(AudioEffectsSettings settings) async {
+    final platform = _player?.platform;
+    if (platform is! mk.NativePlayer) return;
+    try {
+      await platform.command(const ['af', 'remove', '@yureru_spatial']);
+      if (settings.isFlat) return;
+
+      // Keep aformat in the graph so mono and multichannel sources are safely
+      // folded to stereo before mid/side processing. A flat setting removes
+      // the entire graph and leaves normal multichannel playback untouched.
+      final sideLevel = 1 + settings.stereoWidth;
+      final filters = <String>[
+        'aformat=channel_layouts=stereo',
+        'stereotools=slev=${sideLevel.toStringAsFixed(3)}:'
+            'balance_out=${settings.balance.toStringAsFixed(3)}',
+        if (settings.headphoneCrossfeed > 0.005)
+          'crossfeed=strength=${settings.headphoneCrossfeed.toStringAsFixed(3)}',
+      ];
+      await platform.command([
+        'af',
+        'add',
+        '@yureru_spatial:lavfi=[${filters.join(',')}]',
+      ]);
+      final activeFilters = await platform.getProperty('af');
+      if (!activeFilters.contains('yureru_spatial')) {
+        throw UnsupportedError('The audio backend rejected stereo processing');
+      }
+    } catch (error) {
+      // A failed optional effect must leave the media filter chain usable.
+      try {
+        await platform.command(const ['af', 'remove', '@yureru_spatial']);
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  Future<void> _queueAudioFilterUpdate(Future<void> Function() update) {
+    final result = _audioFilterQueue.then((_) => update());
+    _audioFilterQueue = result.catchError((Object _) {});
+    return result;
   }
 
   Future<void> _applyVolumeNormalization(

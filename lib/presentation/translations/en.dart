@@ -2,6 +2,9 @@
 
 const Map<String, String> enBase = {
   'subtitle_tracks': 'Subtitles',
+  'audio_tracks': 'Audio tracks',
+  'audio_tracks_none': 'No additional audio tracks were found.',
+  'audio_off': 'Audio off',
   'subtitle_off': 'Subtitles off',
   'find_embedded_subtitles': 'Load embedded subtitles',
   'open_subtitle_file': 'Open subtitle file',
@@ -462,6 +465,18 @@ const Map<String, String> enFeature = {
   'equalizer_bass': 'Bass boost',
   'equalizer_vocal': 'Vocal',
   'equalizer_treble': 'Treble boost',
+  'audio_settings_title': 'Audio settings',
+  'audio_settings_desc': 'Adjust equalizer, volume leveling, and stereo space',
+  'audio_space_title': 'Stereo space and balance',
+  'audio_space_desc':
+      'Adjust stereo width and headphone crossfeed. HRTF-based 3D virtualization and Dolby Atmos decoding are not supported.',
+  'audio_stereo_width': 'Stereo width',
+  'audio_headphone_crossfeed': 'Headphone crossfeed',
+  'audio_balance': 'Left/right balance',
+  'audio_center': 'Center',
+  'audio_left': 'Left',
+  'audio_right': 'Right',
+  'audio_effects_reset': 'Reset spatial effects',
   'volume_normalization': 'Normalize track volume',
   'normalization_desc':
       'Reduces loudness differences between tracks during playback.',

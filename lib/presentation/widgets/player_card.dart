@@ -839,6 +839,73 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
     }
   }
 
+  Future<void> _selectAudioTrack(PlaybackEngine engine, String? id) async {
+    try {
+      await engine.selectAudioTrack(id);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${ref.tr('file_open_failed')}: $error')),
+      );
+    }
+  }
+
+  Future<void> _openAudioTrackPicker(PlaybackEngine engine) async {
+    try {
+      await engine.enableAudioTracks();
+      if (!mounted) return;
+      final tracks = engine.audioTracks;
+      if (tracks.length < 2) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ref.tr('audio_tracks_none'))));
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(ref.tr('audio_tracks')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(
+                  tracks.every((track) => !track.selected)
+                      ? Icons.check_rounded
+                      : Icons.volume_off_outlined,
+                ),
+                title: Text(ref.tr('audio_off')),
+                onTap: () {
+                  Navigator.of(dialogContext).pop();
+                  unawaited(_selectAudioTrack(engine, null));
+                },
+              ),
+              for (final track in tracks)
+                ListTile(
+                  leading: Icon(
+                    track.selected
+                        ? Icons.check_rounded
+                        : Icons.audiotrack_outlined,
+                  ),
+                  title: Text(track.label),
+                  selected: track.selected,
+                  onTap: () {
+                    Navigator.of(dialogContext).pop();
+                    unawaited(_selectAudioTrack(engine, track.id));
+                  },
+                ),
+            ],
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${ref.tr('file_open_failed')}: $error')),
+      );
+    }
+  }
+
   @override
   void dispose() {
     _hideTimer?.cancel();
@@ -1163,279 +1230,288 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                   child: PressAndHoldSpeedSurface(
                     enabled: mode == PlayerViewMode.media,
                     child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 280),
-                    switchInCurve: Curves.easeInOut,
-                    switchOutCurve: Curves.easeInOut,
-                    child:
-                        supportsDetachedDesktopPip &&
-                            ref.watch(pictureInPictureProvider)
-                        ? SizedBox.expand(
-                            key: const ValueKey('detached-pip-placeholder'),
-                            child: _pipNoticeSurface(engine),
-                          )
-                        : mode == PlayerViewMode.media
-                        ? SizedBox.expand(
-                            key: const ValueKey('player-mode-media'),
-                            child: isCinema
-                                ? _buildCinemaVideoLayer(
-                                    media: media,
-                                    snap: snap,
-                                    engine: engine,
-                                    rotateForPhone:
-                                        isCompact &&
-                                        MediaQuery.sizeOf(context).height >
-                                            screenWidth,
-                                  )
-                                : FittedBox(
-                                    fit: isCinema
-                                        ? BoxFit.cover
-                                        : BoxFit.contain,
-                                    clipBehavior: Clip.none,
-                                    child: SizedBox(
-                                      width: videoLayoutWidth,
-                                      height:
-                                          videoLayoutWidth / visualAspectRatio,
-                                      child: Stack(
-                                        clipBehavior: Clip.none,
-                                        children: [
-                                          Container(
-                                            key: _ambientVideoBoundsKey,
-                                            decoration: BoxDecoration(
-                                              color: Colors.black,
-                                              borderRadius: isCinema
-                                                  ? BorderRadius.zero
-                                                  : BorderRadius.circular(20),
-                                              boxShadow:
-                                                  isCinema ||
-                                                      ambientLightEnabled
-                                                  ? null
-                                                  : [
-                                                      BoxShadow(
-                                                        color: Colors.black
-                                                            .withValues(
-                                                              alpha: isDark
-                                                                  ? 0.7
-                                                                  : 0.2,
-                                                            ),
-                                                        blurRadius: 40,
-                                                        offset: const Offset(
-                                                          0,
-                                                          14,
-                                                        ),
-                                                      ),
-                                                    ],
-                                            ),
-                                            // Preserve one fine outline so
-                                            // the video remains distinct from
-                                            // its blurred ambient spill.
-                                            foregroundDecoration:
-                                                ambientLightEnabled && !isCinema
-                                                ? BoxDecoration(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          20,
-                                                        ),
-                                                    border: Border.all(
-                                                      // The player itself is
-                                                      // dark even in light UI;
-                                                      // use a light keyline in
-                                                      // both themes so the
-                                                      // video/glow boundary
-                                                      // stays visible.
-                                                      color: Colors.white
-                                                          .withValues(
-                                                            alpha: 0.16,
+                      duration: const Duration(milliseconds: 280),
+                      switchInCurve: Curves.easeInOut,
+                      switchOutCurve: Curves.easeInOut,
+                      child:
+                          supportsDetachedDesktopPip &&
+                              ref.watch(pictureInPictureProvider)
+                          ? SizedBox.expand(
+                              key: const ValueKey('detached-pip-placeholder'),
+                              child: _pipNoticeSurface(engine),
+                            )
+                          : mode == PlayerViewMode.media
+                          ? SizedBox.expand(
+                              key: const ValueKey('player-mode-media'),
+                              child: isCinema
+                                  ? _buildCinemaVideoLayer(
+                                      media: media,
+                                      snap: snap,
+                                      engine: engine,
+                                      rotateForPhone:
+                                          isCompact &&
+                                          MediaQuery.sizeOf(context).height >
+                                              screenWidth,
+                                    )
+                                  : FittedBox(
+                                      fit: isCinema
+                                          ? BoxFit.cover
+                                          : BoxFit.contain,
+                                      clipBehavior: Clip.none,
+                                      child: SizedBox(
+                                        width: videoLayoutWidth,
+                                        height:
+                                            videoLayoutWidth /
+                                            visualAspectRatio,
+                                        child: Stack(
+                                          clipBehavior: Clip.none,
+                                          children: [
+                                            Container(
+                                              key: _ambientVideoBoundsKey,
+                                              decoration: BoxDecoration(
+                                                color: Colors.black,
+                                                borderRadius: isCinema
+                                                    ? BorderRadius.zero
+                                                    : BorderRadius.circular(20),
+                                                boxShadow:
+                                                    isCinema ||
+                                                        ambientLightEnabled
+                                                    ? null
+                                                    : [
+                                                        BoxShadow(
+                                                          color: Colors.black
+                                                              .withValues(
+                                                                alpha: isDark
+                                                                    ? 0.7
+                                                                    : 0.2,
+                                                              ),
+                                                          blurRadius: 40,
+                                                          offset: const Offset(
+                                                            0,
+                                                            14,
                                                           ),
-                                                      width: 1,
-                                                    ),
-                                                  )
-                                                : null,
-                                            clipBehavior: Clip.antiAlias,
-                                            child: snap.initialized
-                                                ? RepaintBoundary(
-                                                    key:
-                                                        _ambientVideoCaptureKey,
-                                                    child: Stack(
+                                                        ),
+                                                      ],
+                                              ),
+                                              // Preserve one fine outline so
+                                              // the video remains distinct from
+                                              // its blurred ambient spill.
+                                              foregroundDecoration:
+                                                  ambientLightEnabled &&
+                                                      !isCinema
+                                                  ? BoxDecoration(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            20,
+                                                          ),
+                                                      border: Border.all(
+                                                        // The player itself is
+                                                        // dark even in light UI;
+                                                        // use a light keyline in
+                                                        // both themes so the
+                                                        // video/glow boundary
+                                                        // stays visible.
+                                                        color: Colors.white
+                                                            .withValues(
+                                                              alpha: 0.16,
+                                                            ),
+                                                        width: 1,
+                                                      ),
+                                                    )
+                                                  : null,
+                                              clipBehavior: Clip.antiAlias,
+                                              child: snap.initialized
+                                                  ? RepaintBoundary(
+                                                      key:
+                                                          _ambientVideoCaptureKey,
+                                                      child: Stack(
+                                                        fit: StackFit.expand,
+                                                        children: [
+                                                          if (hasValidVideoAspectRatio)
+                                                            const ColoredBox(
+                                                              color:
+                                                                  Colors.black,
+                                                            )
+                                                          else
+                                                            ThumbImage(
+                                                              seed: media.id,
+                                                              mediaId: media.id,
+                                                              localPath: media
+                                                                  .localPath,
+                                                              expand: true,
+                                                            ),
+                                                          if (hasValidVideoAspectRatio)
+                                                            AnimatedSwitcher(
+                                                              duration:
+                                                                  const Duration(
+                                                                    milliseconds:
+                                                                        260,
+                                                                  ),
+                                                              switchInCurve: Curves
+                                                                  .easeOutCubic,
+                                                              switchOutCurve:
+                                                                  Curves
+                                                                      .easeInCubic,
+                                                              transitionBuilder:
+                                                                  (
+                                                                    child,
+                                                                    animation,
+                                                                  ) => FadeTransition(
+                                                                    opacity:
+                                                                        animation,
+                                                                    child: ScaleTransition(
+                                                                      scale:
+                                                                          Tween<double>(
+                                                                            begin:
+                                                                                0.9,
+                                                                            end:
+                                                                                1,
+                                                                          ).animate(
+                                                                            animation,
+                                                                          ),
+                                                                      child:
+                                                                          child,
+                                                                    ),
+                                                                  ),
+                                                              child: KeyedSubtree(
+                                                                key: ValueKey(
+                                                                  pipActive
+                                                                      ? 'player-pip-surface'
+                                                                      : 'player-video-surface',
+                                                                ),
+                                                                child: pipActive
+                                                                    ? _pipNoticeSurface(
+                                                                        engine,
+                                                                      )
+                                                                    : _videoSurface(
+                                                                        engine,
+                                                                      ),
+                                                              ),
+                                                            ),
+                                                          if (!pipActive &&
+                                                              mode ==
+                                                                  PlayerViewMode
+                                                                      .media)
+                                                            VideoScrubPreviewSurface(
+                                                              preview:
+                                                                  _videoScrubPreview,
+                                                            ),
+                                                          if (videoLyricsSettings
+                                                              .enabled)
+                                                            VideoLyricsOverlay(
+                                                              key: ValueKey(
+                                                                'video-lyrics-${media.id}',
+                                                              ),
+                                                              media: media,
+                                                              engine: engine,
+                                                              settings:
+                                                                  videoLyricsSettings,
+                                                            ),
+                                                        ],
+                                                      ),
+                                                    )
+                                                  : Stack(
                                                       fit: StackFit.expand,
                                                       children: [
-                                                        if (hasValidVideoAspectRatio)
-                                                          const ColoredBox(
-                                                            color: Colors.black,
-                                                          )
-                                                        else
-                                                          ThumbImage(
-                                                            seed: media.id,
-                                                            mediaId: media.id,
-                                                            localPath:
-                                                                media.localPath,
-                                                            expand: true,
-                                                          ),
-                                                        if (hasValidVideoAspectRatio)
-                                                          AnimatedSwitcher(
-                                                            duration:
-                                                                const Duration(
-                                                                  milliseconds:
-                                                                      260,
-                                                                ),
-                                                            switchInCurve: Curves
-                                                                .easeOutCubic,
-                                                            switchOutCurve:
-                                                                Curves
-                                                                    .easeInCubic,
-                                                            transitionBuilder:
-                                                                (
-                                                                  child,
-                                                                  animation,
-                                                                ) => FadeTransition(
-                                                                  opacity:
-                                                                      animation,
-                                                                  child: ScaleTransition(
-                                                                    scale: Tween<double>(
-                                                                      begin:
-                                                                          0.9,
-                                                                      end: 1,
-                                                                    ).animate(animation),
-                                                                    child:
-                                                                        child,
-                                                                  ),
-                                                                ),
-                                                            child: KeyedSubtree(
-                                                              key: ValueKey(
-                                                                pipActive
-                                                                    ? 'player-pip-surface'
-                                                                    : 'player-video-surface',
+                                                        ThumbImage(
+                                                          seed: media.id,
+                                                          mediaId: media.id,
+                                                          localPath:
+                                                              media.localPath,
+                                                          expand: true,
+                                                        ),
+                                                        Container(
+                                                          color: Colors.black45,
+                                                          child: Column(
+                                                            mainAxisAlignment:
+                                                                MainAxisAlignment
+                                                                    .center,
+                                                            children: [
+                                                              CircularProgressIndicator(
+                                                                strokeWidth: 3,
                                                               ),
-                                                              child: pipActive
-                                                                  ? _pipNoticeSurface(
-                                                                      engine,
-                                                                    )
-                                                                  : _videoSurface(
-                                                                      engine,
-                                                                    ),
-                                                            ),
+                                                              SizedBox(
+                                                                height: 14,
+                                                              ),
+                                                              Text(
+                                                                ref.tr(
+                                                                  'loading',
+                                                                ),
+                                                                style: TextStyle(
+                                                                  fontSize: 13,
+                                                                  color: Colors
+                                                                      .white70,
+                                                                ),
+                                                              ),
+                                                            ],
                                                           ),
-                                                        if (!pipActive &&
-                                                            mode ==
-                                                                PlayerViewMode
-                                                                    .media)
-                                                          VideoScrubPreviewSurface(
-                                                            preview:
-                                                                _videoScrubPreview,
-                                                          ),
-                                                        if (videoLyricsSettings
-                                                            .enabled)
-                                                          VideoLyricsOverlay(
-                                                            key: ValueKey(
-                                                              'video-lyrics-${media.id}',
-                                                            ),
-                                                            media: media,
-                                                            engine: engine,
-                                                            settings:
-                                                                videoLyricsSettings,
-                                                          ),
+                                                        ),
                                                       ],
                                                     ),
-                                                  )
-                                                : Stack(
-                                                    fit: StackFit.expand,
-                                                    children: [
-                                                      ThumbImage(
-                                                        seed: media.id,
-                                                        mediaId: media.id,
-                                                        localPath:
-                                                            media.localPath,
-                                                        expand: true,
-                                                      ),
-                                                      Container(
-                                                        color: Colors.black45,
-                                                        child: Column(
-                                                          mainAxisAlignment:
-                                                              MainAxisAlignment
-                                                                  .center,
-                                                          children: [
-                                                            CircularProgressIndicator(
-                                                              strokeWidth: 3,
-                                                            ),
-                                                            SizedBox(
-                                                              height: 14,
-                                                            ),
-                                                            Text(
-                                                              ref.tr('loading'),
-                                                              style: TextStyle(
-                                                                fontSize: 13,
-                                                                color: Colors
-                                                                    .white70,
-                                                              ),
-                                                            ),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                          )
-                        : Center(
-                            key: const ValueKey('player-mode-image'),
-                            child: AspectRatio(
-                              // Artwork sets its own frame. When the image
-                              // loads this becomes its natural aspect ratio.
-                              aspectRatio: visualAspectRatio,
-                              child: Container(
-                                key: _ambientArtworkBoundsKey,
-                                decoration: BoxDecoration(
-                                  color: themeCard(context),
-                                  borderRadius: BorderRadius.circular(24),
-                                  // Ambient light already gives the sleeve a
-                                  // soft separation from the room. The usual
-                                  // heavy drop shadow reads as a thin second
-                                  // outline against that moving background.
-                                  boxShadow: ambientLightEnabled
-                                      ? const []
-                                      : [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(
-                                              alpha: isDark ? 0.6 : 0.15,
                                             ),
-                                            blurRadius: 48,
-                                            spreadRadius: 4,
-                                            offset: const Offset(0, 16),
-                                          ),
-                                        ],
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Stack(
-                                  children: [
-                                    Center(
-                                      child: Container(
-                                        width: 72,
-                                        height: 72,
-                                        decoration: BoxDecoration(
-                                          color: Colors.black,
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                        ),
-                                        child: Image.asset(
-                                          'assets/yureru_logo.png',
-                                          fit: BoxFit.contain,
+                                          ],
                                         ),
                                       ),
                                     ),
-                                    _artworkImageSurface(
-                                      media,
-                                      engine,
-                                      radius: 0,
-                                      highRes: true,
-                                    ),
-                                  ],
+                            )
+                          : Center(
+                              key: const ValueKey('player-mode-image'),
+                              child: AspectRatio(
+                                // Artwork sets its own frame. When the image
+                                // loads this becomes its natural aspect ratio.
+                                aspectRatio: visualAspectRatio,
+                                child: Container(
+                                  key: _ambientArtworkBoundsKey,
+                                  decoration: BoxDecoration(
+                                    color: themeCard(context),
+                                    borderRadius: BorderRadius.circular(24),
+                                    // Ambient light already gives the sleeve a
+                                    // soft separation from the room. The usual
+                                    // heavy drop shadow reads as a thin second
+                                    // outline against that moving background.
+                                    boxShadow: ambientLightEnabled
+                                        ? const []
+                                        : [
+                                            BoxShadow(
+                                              color: Colors.black.withValues(
+                                                alpha: isDark ? 0.6 : 0.15,
+                                              ),
+                                              blurRadius: 48,
+                                              spreadRadius: 4,
+                                              offset: const Offset(0, 16),
+                                            ),
+                                          ],
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: Stack(
+                                    children: [
+                                      Center(
+                                        child: Container(
+                                          width: 72,
+                                          height: 72,
+                                          decoration: BoxDecoration(
+                                            color: Colors.black,
+                                            borderRadius: BorderRadius.circular(
+                                              12,
+                                            ),
+                                          ),
+                                          child: Image.asset(
+                                            'assets/yureru_logo.png',
+                                            fit: BoxFit.contain,
+                                          ),
+                                        ),
+                                      ),
+                                      _artworkImageSurface(
+                                        media,
+                                        engine,
+                                        radius: 0,
+                                        highRes: true,
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
                     ),
                   ),
                 ),
@@ -2407,175 +2483,178 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
             }
           },
           child: Stack(
-          fit: StackFit.expand,
-          children: [
-            mode == PlayerViewMode.media
-                ? Positioned.fill(
-                    child: PressAndHoldSpeedSurface(
-                      child: _buildCinemaVideoLayer(
-                        media: media,
-                        snap: snap,
-                        engine: engine,
-                        rotateForPhone:
-                            MediaQuery.sizeOf(context).height >
-                            MediaQuery.sizeOf(context).width,
-                      ),
-                    ),
-                  )
-                : Center(
-                    child: AspectRatio(
-                      aspectRatio:
-                          _visualAspectRatio ??
-                          (isSelectedThumbnailJacket
-                              ? 1.0
-                              : engine.videoAspectRatio ?? (16 / 9)),
-                      child: Container(
-                        key: _ambientArtworkBoundsKey,
-                        child: _artworkImageSurface(
-                          media,
-                          engine,
-                          highRes: true,
+            fit: StackFit.expand,
+            children: [
+              mode == PlayerViewMode.media
+                  ? Positioned.fill(
+                      child: PressAndHoldSpeedSurface(
+                        child: _buildCinemaVideoLayer(
+                          media: media,
+                          snap: snap,
+                          engine: engine,
+                          rotateForPhone:
+                              MediaQuery.sizeOf(context).height >
+                              MediaQuery.sizeOf(context).width,
                         ),
                       ),
+                    )
+                  : Center(
+                      child: AspectRatio(
+                        aspectRatio:
+                            _visualAspectRatio ??
+                            (isSelectedThumbnailJacket
+                                ? 1.0
+                                : engine.videoAspectRatio ?? (16 / 9)),
+                        child: Container(
+                          key: _ambientArtworkBoundsKey,
+                          child: _artworkImageSurface(
+                            media,
+                            engine,
+                            highRes: true,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-            _cinemaMetadata(
-              media,
-              bottom: 112,
-              visible: _compactCinemaControlsVisible,
-            ),
-            Positioned(
-              top: MediaQuery.paddingOf(context).top + 8,
-              right: 12,
-              child: IgnorePointer(
-                ignoring: !_compactCinemaControlsVisible,
-                child: ExcludeSemantics(
-                  excluding: !_compactCinemaControlsVisible,
-                  child: AnimatedOpacity(
-                    opacity: _compactCinemaControlsVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 180),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Material(
-                          color: isDark
-                              ? Colors.white
-                              : const Color(0xFF232323),
-                          shape: const CircleBorder(),
-                          elevation: 4,
-                          child: PictureInPictureButton(
-                            engine: engine,
-                            iconSize: 22,
+              _cinemaMetadata(
+                media,
+                bottom: 112,
+                visible: _compactCinemaControlsVisible,
+              ),
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 8,
+                right: 12,
+                child: IgnorePointer(
+                  ignoring: !_compactCinemaControlsVisible,
+                  child: ExcludeSemantics(
+                    excluding: !_compactCinemaControlsVisible,
+                    child: AnimatedOpacity(
+                      opacity: _compactCinemaControlsVisible ? 1 : 0,
+                      duration: const Duration(milliseconds: 180),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Material(
                             color: isDark
-                                ? const Color(0xFF181818)
-                                : Colors.white,
-                            enabled: queue.hasCurrent,
+                                ? Colors.white
+                                : const Color(0xFF232323),
+                            shape: const CircleBorder(),
+                            elevation: 4,
+                            child: PictureInPictureButton(
+                              engine: engine,
+                              iconSize: 22,
+                              color: isDark
+                                  ? const Color(0xFF181818)
+                                  : Colors.white,
+                              enabled: queue.hasCurrent,
+                            ),
                           ),
-                        ),
-                        Material(
-                          color: isDark
-                              ? Colors.white
-                              : const Color(0xFF232323),
-                          shape: const CircleBorder(),
-                          elevation: 4,
-                          child: IconButton(
-                            tooltip: ref.tr('restore_window'),
-                            icon: const Icon(Icons.fullscreen_exit_rounded),
+                          Material(
                             color: isDark
-                                ? const Color(0xFF181818)
-                                : Colors.white,
-                            onPressed: () {
-                              ref.read(cinemaModeProvider.notifier).state =
-                                  false;
-                            },
+                                ? Colors.white
+                                : const Color(0xFF232323),
+                            shape: const CircleBorder(),
+                            elevation: 4,
+                            child: IconButton(
+                              tooltip: ref.tr('restore_window'),
+                              icon: const Icon(Icons.fullscreen_exit_rounded),
+                              color: isDark
+                                  ? const Color(0xFF181818)
+                                  : Colors.white,
+                              onPressed: () {
+                                ref.read(cinemaModeProvider.notifier).state =
+                                    false;
+                              },
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: MediaQuery.paddingOf(context).bottom + 24,
-              child: IgnorePointer(
-                ignoring: !_compactCinemaControlsVisible,
-                child: ExcludeSemantics(
-                  excluding: !_compactCinemaControlsVisible,
-                  child: AnimatedOpacity(
-                    opacity: _compactCinemaControlsVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 180),
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.48),
-                          borderRadius: BorderRadius.circular(32),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.12),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: MediaQuery.paddingOf(context).bottom + 24,
+                child: IgnorePointer(
+                  ignoring: !_compactCinemaControlsVisible,
+                  child: ExcludeSemantics(
+                    excluding: !_compactCinemaControlsVisible,
+                    child: AnimatedOpacity(
+                      opacity: _compactCinemaControlsVisible ? 1 : 0,
+                      duration: const Duration(milliseconds: 180),
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
                           ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            PlaybackShuffleButton(
-                              activeColor: Colors.white,
-                              inactiveColor: Colors.white60,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.48),
+                            borderRadius: BorderRadius.circular(32),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.12),
                             ),
-                            IconButton(
-                              tooltip: ref.tr('prev_video'),
-                              icon: TransportIcon.previous(
-                                size: 26,
-                                color: Colors.white,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              PlaybackShuffleButton(
+                                activeColor: Colors.white,
+                                inactiveColor: Colors.white60,
                               ),
-                              onPressed: queue.hasCurrent
-                                  ? controller.playPrev
-                                  : null,
-                            ),
-                            StreamBuilder<bool>(
-                              stream: engine.playingStream,
-                              initialData: engine.snapshot.isPlaying,
-                              builder: (context, state) => IconButton(
-                                tooltip: ref.tr(
-                                  state.data == true ? 'pause' : 'play',
+                              IconButton(
+                                tooltip: ref.tr('prev_video'),
+                                icon: TransportIcon.previous(
+                                  size: 26,
+                                  color: Colors.white,
                                 ),
-                                iconSize: 42,
-                                color: Colors.white,
                                 onPressed: queue.hasCurrent
-                                    ? controller.toggle
+                                    ? controller.playPrev
                                     : null,
-                                icon: Icon(
-                                  state.data == true
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
+                              ),
+                              StreamBuilder<bool>(
+                                stream: engine.playingStream,
+                                initialData: engine.snapshot.isPlaying,
+                                builder: (context, state) => IconButton(
+                                  tooltip: ref.tr(
+                                    state.data == true ? 'pause' : 'play',
+                                  ),
+                                  iconSize: 42,
+                                  color: Colors.white,
+                                  onPressed: queue.hasCurrent
+                                      ? controller.toggle
+                                      : null,
+                                  icon: Icon(
+                                    state.data == true
+                                        ? Icons.pause_rounded
+                                        : Icons.play_arrow_rounded,
+                                  ),
                                 ),
                               ),
-                            ),
-                            IconButton(
-                              tooltip: ref.tr('next_video'),
-                              icon: SkipNextIcon(size: 26, color: Colors.white),
-                              onPressed: queue.hasCurrent
-                                  ? controller.playNext
-                                  : null,
-                            ),
-                            PlaybackRepeatButton(
-                              activeColor: Colors.white,
-                              inactiveColor: Colors.white60,
-                            ),
-                          ],
+                              IconButton(
+                                tooltip: ref.tr('next_video'),
+                                icon: SkipNextIcon(
+                                  size: 26,
+                                  color: Colors.white,
+                                ),
+                                onPressed: queue.hasCurrent
+                                    ? controller.playNext
+                                    : null,
+                              ),
+                              PlaybackRepeatButton(
+                                activeColor: Colors.white,
+                                inactiveColor: Colors.white60,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
           ),
         ),
       ),
@@ -2680,676 +2759,852 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
           child: Stack(
             key: _compactPlayerStackKey,
             children: [
-            // Keep the tap-away layer behind playback controls. The queue sheet
-            // itself remains above them, while controls outside it stay usable.
-            if (showQueueSheet)
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    ref.read(queueVisibleProvider.notifier).state = false;
-                    setState(() => _queueSheetExpanded = false);
-                  },
-                  child: const SizedBox.expand(),
+              // Keep the tap-away layer behind playback controls. The queue sheet
+              // itself remains above them, while controls outside it stay usable.
+              if (showQueueSheet)
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      ref.read(queueVisibleProvider.notifier).state = false;
+                      setState(() => _queueSheetExpanded = false);
+                    },
+                    child: const SizedBox.expand(),
+                  ),
                 ),
-              ),
-            SafeArea(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  _scheduleQueueSheetPositionUpdate();
-                  final verticalGap = constraints.maxHeight < 480
-                      ? 8.0
-                      : constraints.maxHeight < 720
-                      ? 12.0
-                      : 32.0;
-                  return SingleChildScrollView(
-                    physics: const ClampingScrollPhysics(),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight: constraints.maxHeight,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // 1. Top Bar: Down arrow (collapse) and Options
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            child: SizedBox(
-                              height: 48,
-                              child: LayoutBuilder(
-                                builder: (context, toolbarConstraints) {
-                                  final narrowToolbar =
-                                      toolbarConstraints.maxWidth < 360;
-                                  final trailingButtonCount =
-                                      2 +
-                                      (supportsPictureInPicture ? 1 : 0) +
-                                      (!isPhoneSize && !narrowToolbar ? 1 : 0);
-                                  final tabletCenterCorrection =
-                                      toolbarConstraints.maxWidth >= 600 &&
-                                          toolbarConstraints.maxWidth < 1000
-                                      ? (trailingButtonCount - 1) * 24.0
-                                      : 0.0;
-                                  return Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.keyboard_arrow_down_rounded,
-                                          size: 30,
-                                        ),
-                                        color: textPrimary,
-                                        tooltip: ref.tr('library'),
-                                        onPressed: () {
-                                          ref
-                                                  .read(
-                                                    viewingPlayerProvider
-                                                        .notifier,
-                                                  )
-                                                  .state =
-                                              false;
-                                          ref
-                                                  .read(
-                                                    queueVisibleProvider
-                                                        .notifier,
-                                                  )
-                                                  .state =
-                                              false;
-                                        },
-                                      ),
-                                      Expanded(
-                                        child: Transform.translate(
-                                          offset: Offset(
-                                            tabletCenterCorrection,
-                                            0,
+              SafeArea(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    _scheduleQueueSheetPositionUpdate();
+                    final verticalGap = constraints.maxHeight < 480
+                        ? 8.0
+                        : constraints.maxHeight < 720
+                        ? 12.0
+                        : 32.0;
+                    return SingleChildScrollView(
+                      physics: const ClampingScrollPhysics(),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // 1. Top Bar: Down arrow (collapse) and Options
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              child: SizedBox(
+                                height: 48,
+                                child: LayoutBuilder(
+                                  builder: (context, toolbarConstraints) {
+                                    final narrowToolbar =
+                                        toolbarConstraints.maxWidth < 360;
+                                    final trailingButtonCount =
+                                        2 +
+                                        (supportsPictureInPicture ? 1 : 0) +
+                                        (!isPhoneSize && !narrowToolbar
+                                            ? 1
+                                            : 0);
+                                    final tabletCenterCorrection =
+                                        toolbarConstraints.maxWidth >= 600 &&
+                                            toolbarConstraints.maxWidth < 1000
+                                        ? (trailingButtonCount - 1) * 24.0
+                                        : 0.0;
+                                    return Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        IconButton(
+                                          icon: const Icon(
+                                            Icons.keyboard_arrow_down_rounded,
+                                            size: 30,
                                           ),
-                                          child: Center(
-                                            child:
-                                                media.viewAvailability ==
-                                                    MediaViewAvailability.both
-                                                ? ToggleButtons(
-                                                    isSelected: [
-                                                      mode ==
-                                                          PlayerViewMode.media,
-                                                      mode ==
-                                                          PlayerViewMode.image,
-                                                    ],
-                                                    onPressed: (index) =>
-                                                        _onSwitchMode(
-                                                          index == 0
-                                                              ? PlayerViewMode
-                                                                    .media
-                                                              : PlayerViewMode
-                                                                    .image,
-                                                        ),
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          12,
-                                                        ),
-                                                    constraints:
-                                                        const BoxConstraints(
-                                                          minWidth: 68,
-                                                          minHeight: 38,
-                                                        ),
-                                                    color: textPrimary,
-                                                    selectedColor: textPrimary,
-                                                    fillColor:
-                                                        Colors.transparent,
-                                                    borderColor: themeBorder(
-                                                      context,
-                                                    ),
-                                                    selectedBorderColor:
-                                                        themeBorder(context),
-                                                    children: [
-                                                      Tooltip(
-                                                        message: ref.tr(
-                                                          'video',
-                                                        ),
-                                                        child: SizedBox(
-                                                          height: 38,
-                                                          child: Padding(
-                                                            padding:
-                                                                const EdgeInsets.symmetric(
-                                                                  horizontal: 8,
-                                                                ),
-                                                            child: Center(
-                                                              child: Text(
-                                                                ref.tr('video'),
-                                                                style: TextStyle(
-                                                                  fontWeight:
-                                                                      mode ==
-                                                                          PlayerViewMode
-                                                                              .media
-                                                                      ? FontWeight
-                                                                            .w700
-                                                                      : FontWeight
-                                                                            .w500,
+                                          color: textPrimary,
+                                          tooltip: ref.tr('library'),
+                                          onPressed: () {
+                                            ref
+                                                    .read(
+                                                      viewingPlayerProvider
+                                                          .notifier,
+                                                    )
+                                                    .state =
+                                                false;
+                                            ref
+                                                    .read(
+                                                      queueVisibleProvider
+                                                          .notifier,
+                                                    )
+                                                    .state =
+                                                false;
+                                          },
+                                        ),
+                                        Expanded(
+                                          child: Transform.translate(
+                                            offset: Offset(
+                                              tabletCenterCorrection,
+                                              0,
+                                            ),
+                                            child: Center(
+                                              child:
+                                                  media.viewAvailability ==
+                                                      MediaViewAvailability.both
+                                                  ? ToggleButtons(
+                                                      isSelected: [
+                                                        mode ==
+                                                            PlayerViewMode
+                                                                .media,
+                                                        mode ==
+                                                            PlayerViewMode
+                                                                .image,
+                                                      ],
+                                                      onPressed: (index) =>
+                                                          _onSwitchMode(
+                                                            index == 0
+                                                                ? PlayerViewMode
+                                                                      .media
+                                                                : PlayerViewMode
+                                                                      .image,
+                                                          ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            12,
+                                                          ),
+                                                      constraints:
+                                                          const BoxConstraints(
+                                                            minWidth: 68,
+                                                            minHeight: 38,
+                                                          ),
+                                                      color: textPrimary,
+                                                      selectedColor:
+                                                          textPrimary,
+                                                      fillColor:
+                                                          Colors.transparent,
+                                                      borderColor: themeBorder(
+                                                        context,
+                                                      ),
+                                                      selectedBorderColor:
+                                                          themeBorder(context),
+                                                      children: [
+                                                        Tooltip(
+                                                          message: ref.tr(
+                                                            'video',
+                                                          ),
+                                                          child: SizedBox(
+                                                            height: 38,
+                                                            child: Padding(
+                                                              padding:
+                                                                  const EdgeInsets.symmetric(
+                                                                    horizontal:
+                                                                        8,
+                                                                  ),
+                                                              child: Center(
+                                                                child: Text(
+                                                                  ref.tr(
+                                                                    'video',
+                                                                  ),
+                                                                  style: TextStyle(
+                                                                    fontWeight:
+                                                                        mode ==
+                                                                            PlayerViewMode.media
+                                                                        ? FontWeight
+                                                                              .w700
+                                                                        : FontWeight
+                                                                              .w500,
+                                                                  ),
                                                                 ),
                                                               ),
                                                             ),
                                                           ),
                                                         ),
-                                                      ),
-                                                      Tooltip(
-                                                        message: ref.tr(
-                                                          'image',
-                                                        ),
-                                                        child: SizedBox(
-                                                          height: 38,
-                                                          child: Padding(
-                                                            padding:
-                                                                const EdgeInsets.symmetric(
-                                                                  horizontal: 8,
-                                                                ),
-                                                            child: Center(
-                                                              child: Text(
-                                                                ref.tr('image'),
-                                                                style: TextStyle(
-                                                                  fontWeight:
-                                                                      mode ==
-                                                                          PlayerViewMode
-                                                                              .image
-                                                                      ? FontWeight
-                                                                            .w700
-                                                                      : FontWeight
-                                                                            .w500,
+                                                        Tooltip(
+                                                          message: ref.tr(
+                                                            'image',
+                                                          ),
+                                                          child: SizedBox(
+                                                            height: 38,
+                                                            child: Padding(
+                                                              padding:
+                                                                  const EdgeInsets.symmetric(
+                                                                    horizontal:
+                                                                        8,
+                                                                  ),
+                                                              child: Center(
+                                                                child: Text(
+                                                                  ref.tr(
+                                                                    'image',
+                                                                  ),
+                                                                  style: TextStyle(
+                                                                    fontWeight:
+                                                                        mode ==
+                                                                            PlayerViewMode.image
+                                                                        ? FontWeight
+                                                                              .w700
+                                                                        : FontWeight
+                                                                              .w500,
+                                                                  ),
                                                                 ),
                                                               ),
                                                             ),
                                                           ),
                                                         ),
-                                                      ),
-                                                    ],
-                                                  )
-                                                : const SizedBox.shrink(),
+                                                      ],
+                                                    )
+                                                  : const SizedBox.shrink(),
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          if (supportsPictureInPicture)
-                                            SizedBox.square(
-                                              dimension: narrowToolbar
-                                                  ? 40
-                                                  : 48,
-                                              child: PictureInPictureButton(
-                                                engine: engine,
-                                                iconSize: 22,
-                                                color: textPrimary,
-                                                enabled: q.hasCurrent,
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (supportsPictureInPicture)
+                                              SizedBox.square(
+                                                dimension: narrowToolbar
+                                                    ? 40
+                                                    : 48,
+                                                child: PictureInPictureButton(
+                                                  engine: engine,
+                                                  iconSize: 22,
+                                                  color: textPrimary,
+                                                  enabled: q.hasCurrent,
+                                                ),
                                               ),
-                                            ),
-                                          IconButton(
-                                            visualDensity: narrowToolbar
-                                                ? VisualDensity.compact
-                                                : VisualDensity.standard,
-                                            icon: const Icon(
-                                              Icons.fullscreen_rounded,
-                                              size: 24,
-                                            ),
-                                            color: textPrimary,
-                                            tooltip:
-                                                '${ref.tr('fullscreen')} (F)',
-                                            onPressed: () {
-                                              ref
-                                                      .read(
-                                                        cinemaModeProvider
-                                                            .notifier,
-                                                      )
-                                                      .state =
-                                                  true;
-                                            },
-                                          ),
-                                          if (!isPhoneSize && !narrowToolbar)
                                             IconButton(
-                                              tooltip: ref.tr('immersive'),
-                                              icon: const AppSvgIcon(
-                                                'immersive',
+                                              visualDensity: narrowToolbar
+                                                  ? VisualDensity.compact
+                                                  : VisualDensity.standard,
+                                              icon: const Icon(
+                                                Icons.fullscreen_rounded,
+                                                size: 24,
                                               ),
-                                              onPressed: () =>
+                                              color: textPrimary,
+                                              tooltip:
+                                                  '${ref.tr('fullscreen')} (F)',
+                                              onPressed: () {
+                                                ref
+                                                        .read(
+                                                          cinemaModeProvider
+                                                              .notifier,
+                                                        )
+                                                        .state =
+                                                    true;
+                                              },
+                                            ),
+                                            if (!isPhoneSize && !narrowToolbar)
+                                              IconButton(
+                                                tooltip: ref.tr('immersive'),
+                                                icon: const AppSvgIcon(
+                                                  'immersive',
+                                                ),
+                                                onPressed: () =>
+                                                    ref
+                                                            .read(
+                                                              immersiveModeProvider
+                                                                  .notifier,
+                                                            )
+                                                            .state =
+                                                        true,
+                                              ),
+                                            // Queue visibility is controlled by the
+                                            // responsive content panel, not a separate
+                                            // queue button in the player toolbar.
+                                            PopupMenuButton<String>(
+                                              constraints: BoxConstraints(
+                                                minWidth: narrowToolbar
+                                                    ? 40
+                                                    : 48,
+                                              ),
+                                              icon: Icon(
+                                                Icons.more_vert_rounded,
+                                                size: 24,
+                                                color: textPrimary,
+                                              ),
+                                              color: themePanelSolid(context),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                                side: BorderSide(
+                                                  color: themeBorder(context),
+                                                ),
+                                              ),
+                                              onSelected: (val) {
+                                                if (val == 'add_to_playlist') {
+                                                  _showAddToPlaylist(
+                                                    context,
+                                                    media,
+                                                  );
+                                                } else if (val ==
+                                                    'save_to_library') {
+                                                  unawaited(
+                                                    _saveTemporaryToLibrary(
+                                                      context,
+                                                      media,
+                                                    ),
+                                                  );
+                                                } else if (val == 'immersive') {
                                                   ref
                                                           .read(
                                                             immersiveModeProvider
                                                                 .notifier,
                                                           )
                                                           .state =
-                                                      true,
-                                            ),
-                                          // Queue visibility is controlled by the
-                                          // responsive content panel, not a separate
-                                          // queue button in the player toolbar.
-                                          PopupMenuButton<String>(
-                                            constraints: BoxConstraints(
-                                              minWidth: narrowToolbar ? 40 : 48,
-                                            ),
-                                            icon: Icon(
-                                              Icons.more_vert_rounded,
-                                              size: 24,
-                                              color: textPrimary,
-                                            ),
-                                            color: themePanelSolid(context),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(14),
-                                              side: BorderSide(
-                                                color: themeBorder(context),
-                                              ),
-                                            ),
-                                            onSelected: (val) {
-                                              if (val == 'add_to_playlist') {
-                                                _showAddToPlaylist(
-                                                  context,
-                                                  media,
-                                                );
-                                              } else if (val ==
-                                                  'save_to_library') {
-                                                unawaited(
-                                                  _saveTemporaryToLibrary(
-                                                    context,
-                                                    media,
-                                                  ),
-                                                );
-                                              } else if (val == 'immersive') {
-                                                ref
-                                                        .read(
-                                                          immersiveModeProvider
-                                                              .notifier,
-                                                        )
-                                                        .state =
-                                                    true;
-                                              } else if (val ==
-                                                  'subtitle_open_file') {
-                                                unawaited(
-                                                  _openSubtitleFile(engine),
-                                                );
-                                              } else if (val.startsWith(
-                                                'subtitle_track:',
-                                              )) {
-                                                unawaited(
-                                                  _selectSubtitle(
-                                                    engine,
-                                                    val.substring(
-                                                      'subtitle_track:'.length,
+                                                      true;
+                                                } else if (val ==
+                                                    'subtitle_open_file') {
+                                                  unawaited(
+                                                    _openSubtitleFile(engine),
+                                                  );
+                                                } else if (val ==
+                                                    'audio_tracks_load') {
+                                                  unawaited(
+                                                    _openAudioTrackPicker(
+                                                      engine,
                                                     ),
-                                                  ),
-                                                );
-                                              } else if (val.startsWith(
-                                                'subtitle_',
-                                              )) {
-                                                unawaited(
-                                                  _selectSubtitle(
-                                                    engine,
-                                                    val.substring(
-                                                      'subtitle_'.length,
+                                                  );
+                                                } else if (val.startsWith(
+                                                  'audio_track:',
+                                                )) {
+                                                  final id = val.substring(
+                                                    'audio_track:'.length,
+                                                  );
+                                                  unawaited(
+                                                    _selectAudioTrack(
+                                                      engine,
+                                                      id == 'off' ? null : id,
                                                     ),
-                                                  ),
-                                                );
-                                              }
-                                            },
-                                            itemBuilder: (ctx) => [
-                                              if (narrowToolbar ||
-                                                  isPhoneSize) ...[
-                                                PopupMenuItem(
-                                                  value: 'immersive',
-                                                  child: Row(
-                                                    children: [
-                                                      const AppSvgIcon(
-                                                        'immersive',
+                                                  );
+                                                } else if (val.startsWith(
+                                                  'subtitle_track:',
+                                                )) {
+                                                  unawaited(
+                                                    _selectSubtitle(
+                                                      engine,
+                                                      val.substring(
+                                                        'subtitle_track:'
+                                                            .length,
                                                       ),
-                                                      const SizedBox(width: 10),
-                                                      Text(ref.tr('immersive')),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ],
-                                              if (media.isTemporary)
-                                                PopupMenuItem(
-                                                  value: 'save_to_library',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(
-                                                        Icons
-                                                            .library_add_rounded,
-                                                        size: 18,
+                                                    ),
+                                                  );
+                                                } else if (val.startsWith(
+                                                  'subtitle_',
+                                                )) {
+                                                  unawaited(
+                                                    _selectSubtitle(
+                                                      engine,
+                                                      val.substring(
+                                                        'subtitle_'.length,
                                                       ),
-                                                      SizedBox(width: 10),
-                                                      Text(
-                                                        ref.tr('save_library'),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              if (engine
-                                                      .supportsSubtitleTracks &&
-                                                  mode ==
-                                                      PlayerViewMode.media &&
-                                                  media.viewAvailability !=
-                                                      MediaViewAvailability
-                                                          .artworkOnly) ...[
-                                                const PopupMenuDivider(),
-                                                PopupMenuItem(
-                                                  enabled: false,
-                                                  child: Row(
-                                                    children: [
-                                                      const Icon(
-                                                        Icons
-                                                            .closed_caption_rounded,
-                                                        size: 18,
-                                                      ),
-                                                      const SizedBox(width: 10),
-                                                      Text(
-                                                        ref.tr(
-                                                          'subtitle_tracks',
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                                if (engine
-                                                    .subtitleTracks
-                                                    .isEmpty)
+                                                    ),
+                                                  );
+                                                }
+                                              },
+                                              itemBuilder: (ctx) => [
+                                                if (narrowToolbar ||
+                                                    isPhoneSize) ...[
                                                   PopupMenuItem(
-                                                    value:
-                                                        'subtitle_find_embedded',
-                                                    child: Text(
-                                                      ref.tr(
-                                                        'find_embedded_subtitles',
-                                                      ),
-                                                    ),
-                                                  ),
-                                                PopupMenuItem(
-                                                  value: 'subtitle_off',
-                                                  child: Text(
-                                                    ref.tr('subtitle_off'),
-                                                  ),
-                                                ),
-                                                for (final track
-                                                    in engine.subtitleTracks)
-                                                  PopupMenuItem(
-                                                    value:
-                                                        'subtitle_track:${track.id}',
+                                                    value: 'immersive',
                                                     child: Row(
-                                                      mainAxisSize:
-                                                          MainAxisSize.min,
                                                       children: [
-                                                        Icon(
-                                                          track.selected
-                                                              ? Icons
-                                                                    .check_rounded
-                                                              : Icons
-                                                                    .closed_caption_outlined,
-                                                          size: 18,
+                                                        const AppSvgIcon(
+                                                          'immersive',
                                                         ),
                                                         const SizedBox(
-                                                          width: 8,
+                                                          width: 10,
                                                         ),
-                                                        Flexible(
-                                                          child: Text(
-                                                            track.label,
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
+                                                        Text(
+                                                          ref.tr('immersive'),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ],
+                                                if (media.isTemporary)
+                                                  PopupMenuItem(
+                                                    value: 'save_to_library',
+                                                    child: Row(
+                                                      children: [
+                                                        Icon(
+                                                          Icons
+                                                              .library_add_rounded,
+                                                          size: 18,
+                                                        ),
+                                                        SizedBox(width: 10),
+                                                        Text(
+                                                          ref.tr(
+                                                            'save_library',
                                                           ),
                                                         ),
                                                       ],
                                                     ),
                                                   ),
-                                                PopupMenuItem(
-                                                  value: 'subtitle_open_file',
-                                                  child: Text(
-                                                    ref.tr(
-                                                      'open_subtitle_file',
+                                                if (Platform.isIOS &&
+                                                    engine
+                                                        .supportsAudioTracks &&
+                                                    engine.audioTracks.length <=
+                                                        1 &&
+                                                    mode ==
+                                                        PlayerViewMode.media &&
+                                                    media.viewAvailability !=
+                                                        MediaViewAvailability
+                                                            .artworkOnly)
+                                                  PopupMenuItem(
+                                                    value: 'audio_tracks_load',
+                                                    child: Row(
+                                                      children: [
+                                                        const Icon(
+                                                          Icons
+                                                              .audiotrack_rounded,
+                                                          size: 18,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 10,
+                                                        ),
+                                                        Text(
+                                                          ref.tr(
+                                                            'audio_tracks',
+                                                          ),
+                                                        ),
+                                                      ],
                                                     ),
                                                   ),
-                                                ),
-                                              ],
-                                              if (mode == PlayerViewMode.image)
+                                                if (engine
+                                                        .supportsAudioTracks &&
+                                                    engine.audioTracks.length >
+                                                        1 &&
+                                                    mode ==
+                                                        PlayerViewMode.media &&
+                                                    media.viewAvailability !=
+                                                        MediaViewAvailability
+                                                            .artworkOnly) ...[
+                                                  const PopupMenuDivider(),
+                                                  PopupMenuItem(
+                                                    enabled: false,
+                                                    child: Row(
+                                                      children: [
+                                                        const Icon(
+                                                          Icons
+                                                              .audiotrack_rounded,
+                                                          size: 18,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 10,
+                                                        ),
+                                                        Text(
+                                                          ref.tr(
+                                                            'audio_tracks',
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  PopupMenuItem(
+                                                    value: 'audio_track:off',
+                                                    child: Text(
+                                                      ref.tr('audio_off'),
+                                                    ),
+                                                  ),
+                                                  for (final track
+                                                      in engine.audioTracks)
+                                                    PopupMenuItem(
+                                                      value:
+                                                          'audio_track:${track.id}',
+                                                      child: Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Icon(
+                                                            track.selected
+                                                                ? Icons
+                                                                      .check_rounded
+                                                                : Icons
+                                                                      .audiotrack_outlined,
+                                                            size: 18,
+                                                          ),
+                                                          const SizedBox(
+                                                            width: 8,
+                                                          ),
+                                                          Flexible(
+                                                            child: Text(
+                                                              track.label,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                ],
+                                                if (engine
+                                                        .supportsSubtitleTracks &&
+                                                    mode ==
+                                                        PlayerViewMode.media &&
+                                                    media.viewAvailability !=
+                                                        MediaViewAvailability
+                                                            .artworkOnly) ...[
+                                                  const PopupMenuDivider(),
+                                                  PopupMenuItem(
+                                                    enabled: false,
+                                                    child: Row(
+                                                      children: [
+                                                        const Icon(
+                                                          Icons
+                                                              .closed_caption_rounded,
+                                                          size: 18,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 10,
+                                                        ),
+                                                        Text(
+                                                          ref.tr(
+                                                            'subtitle_tracks',
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  if (engine
+                                                      .subtitleTracks
+                                                      .isEmpty)
+                                                    PopupMenuItem(
+                                                      value:
+                                                          'subtitle_find_embedded',
+                                                      child: Text(
+                                                        ref.tr(
+                                                          'find_embedded_subtitles',
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  PopupMenuItem(
+                                                    value: 'subtitle_off',
+                                                    child: Text(
+                                                      ref.tr('subtitle_off'),
+                                                    ),
+                                                  ),
+                                                  for (final track
+                                                      in engine.subtitleTracks)
+                                                    PopupMenuItem(
+                                                      value:
+                                                          'subtitle_track:${track.id}',
+                                                      child: Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Icon(
+                                                            track.selected
+                                                                ? Icons
+                                                                      .check_rounded
+                                                                : Icons
+                                                                      .closed_caption_outlined,
+                                                            size: 18,
+                                                          ),
+                                                          const SizedBox(
+                                                            width: 8,
+                                                          ),
+                                                          Flexible(
+                                                            child: Text(
+                                                              track.label,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  PopupMenuItem(
+                                                    value: 'subtitle_open_file',
+                                                    child: Text(
+                                                      ref.tr(
+                                                        'open_subtitle_file',
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                                if (mode ==
+                                                    PlayerViewMode.image)
+                                                  PopupMenuItem(
+                                                    value: 'add_to_playlist',
+                                                    child: Row(
+                                                      children: [
+                                                        Icon(
+                                                          Icons
+                                                              .playlist_add_rounded,
+                                                          color: textPrimary,
+                                                          size: 18,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 10,
+                                                        ),
+                                                        Text(
+                                                          ref.tr(
+                                                            'add_playlist',
+                                                          ),
+                                                          style: TextStyle(
+                                                            color: textPrimary,
+                                                            fontSize: 13,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                if ((narrowToolbar &&
+                                                        !isPhoneSize) ||
+                                                    media.isTemporary ||
+                                                    mode ==
+                                                        PlayerViewMode.image)
+                                                  const PopupMenuDivider(),
                                                 PopupMenuItem(
-                                                  value: 'add_to_playlist',
+                                                  enabled: false,
                                                   child: Row(
                                                     children: [
                                                       Icon(
-                                                        Icons
-                                                            .playlist_add_rounded,
-                                                        color: textPrimary,
+                                                        Icons.speed_rounded,
+                                                        color: textSub,
                                                         size: 18,
                                                       ),
                                                       const SizedBox(width: 10),
                                                       Text(
-                                                        ref.tr('add_playlist'),
+                                                        '${ref.tr('playback_speed')}: ${q.speed}x',
                                                         style: TextStyle(
-                                                          color: textPrimary,
+                                                          color: textSub,
                                                           fontSize: 13,
                                                         ),
                                                       ),
                                                     ],
                                                   ),
                                                 ),
-                                              if ((narrowToolbar &&
-                                                      !isPhoneSize) ||
-                                                  media.isTemporary ||
-                                                  mode == PlayerViewMode.image)
-                                                const PopupMenuDivider(),
-                                              PopupMenuItem(
-                                                enabled: false,
-                                                child: Row(
-                                                  children: [
-                                                    Icon(
-                                                      Icons.speed_rounded,
-                                                      color: textSub,
-                                                      size: 18,
-                                                    ),
-                                                    const SizedBox(width: 10),
-                                                    Text(
-                                                      '${ref.tr('playback_speed')}: ${q.speed}x',
-                                                      style: TextStyle(
-                                                        color: textSub,
-                                                        fontSize: 13,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                              for (final s in const [
-                                                0.5,
-                                                0.75,
-                                                1.0,
-                                                1.25,
-                                                1.5,
-                                                2.0,
-                                              ].reversed)
-                                                PopupMenuItem(
-                                                  onTap: () => ctl.setSpeed(s),
-                                                  height: 34,
-                                                  child: Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                          left: 28,
+                                                for (final s in const [
+                                                  0.5,
+                                                  0.75,
+                                                  1.0,
+                                                  1.25,
+                                                  1.5,
+                                                  2.0,
+                                                ].reversed)
+                                                  PopupMenuItem(
+                                                    onTap: () =>
+                                                        ctl.setSpeed(s),
+                                                    height: 34,
+                                                    child: Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            left: 28,
+                                                          ),
+                                                      child: Text(
+                                                        '${s == s.toInt() ? s.toInt() : s}x',
+                                                        style: TextStyle(
+                                                          color: q.speed == s
+                                                              ? themeAccentHighlight(
+                                                                  context,
+                                                                )
+                                                              : textPrimary,
+                                                          fontWeight:
+                                                              q.speed == s
+                                                              ? FontWeight.bold
+                                                              : FontWeight
+                                                                    .normal,
+                                                          fontSize: 12,
                                                         ),
-                                                    child: Text(
-                                                      '${s == s.toInt() ? s.toInt() : s}x',
-                                                      style: TextStyle(
-                                                        color: q.speed == s
-                                                            ? themeAccentHighlight(
-                                                                context,
-                                                              )
-                                                            : textPrimary,
-                                                        fontWeight: q.speed == s
-                                                            ? FontWeight.bold
-                                                            : FontWeight.normal,
-                                                        fontSize: 12,
                                                       ),
                                                     ),
                                                   ),
-                                                ),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  );
-                                },
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
                               ),
                             ),
-                          ),
 
-                          SizedBox(height: verticalGap),
+                            SizedBox(height: verticalGap),
 
-                          // 2. Main Visual Area (source-sized video or square artwork)
-                          if (!_queueSheetExpanded)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                              ),
-                              child: Center(
-                                child: Builder(
-                                  builder: (context) {
-                                    final safePadding = MediaQuery.paddingOf(
-                                      context,
-                                    );
-                                    // Match media mode to the thumbnail's
-                                    // dimensions and artwork mode to the
-                                    // artwork image's dimensions.
-                                    final reportedRatio =
-                                        engine.videoAspectRatio;
-                                    final fallbackRatio =
-                                        reportedRatio != null &&
-                                            reportedRatio.isFinite &&
-                                            reportedRatio > 0
-                                        ? reportedRatio
-                                        : 16 / 9;
-                                    final aspectRatio =
-                                        mode == PlayerViewMode.media
-                                        ? fallbackRatio
-                                        : (_visualAspectRatio ??
-                                              (isSelectedThumbnailJacket
-                                                  ? 1.0
-                                                  : fallbackRatio));
-                                    final heightFactor = isPhoneSize
-                                        ? (aspectRatio < 0.8
-                                              ? 0.34
-                                              : aspectRatio < 1.15
-                                              ? 0.40
-                                              : 0.46)
-                                        : constraints.maxHeight < 720
-                                        ? 0.36
-                                        : 0.48;
-                                    final maxVisualHeight =
-                                        constraints.maxHeight * heightFactor;
-                                    final maxVisualWidth =
-                                        MediaQuery.sizeOf(context).width -
-                                        safePadding.horizontal -
-                                        32;
-                                    // Fit the source frame inside the available player area.
-                                    final visualWidth = math.min(
-                                      maxVisualWidth,
-                                      maxVisualHeight * aspectRatio,
-                                    );
-                                    final visualHeight =
-                                        visualWidth / aspectRatio;
-                                    return AnimatedSize(
-                                      duration: const Duration(
-                                        milliseconds: 320,
-                                      ),
-                                      curve: Curves.easeInOutCubic,
-                                      alignment: Alignment.center,
-                                      onEnd: _scheduleQueueSheetPositionUpdate,
-                                      child: KeyedSubtree(
-                                        key: const ValueKey(
-                                          'compact-player-visual-frame',
+                            // 2. Main Visual Area (source-sized video or square artwork)
+                            if (!_queueSheetExpanded)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                child: Center(
+                                  child: Builder(
+                                    builder: (context) {
+                                      final safePadding = MediaQuery.paddingOf(
+                                        context,
+                                      );
+                                      // Match media mode to the thumbnail's
+                                      // dimensions and artwork mode to the
+                                      // artwork image's dimensions.
+                                      final reportedRatio =
+                                          engine.videoAspectRatio;
+                                      final fallbackRatio =
+                                          reportedRatio != null &&
+                                              reportedRatio.isFinite &&
+                                              reportedRatio > 0
+                                          ? reportedRatio
+                                          : 16 / 9;
+                                      final aspectRatio =
+                                          mode == PlayerViewMode.media
+                                          ? fallbackRatio
+                                          : (_visualAspectRatio ??
+                                                (isSelectedThumbnailJacket
+                                                    ? 1.0
+                                                    : fallbackRatio));
+                                      final heightFactor = isPhoneSize
+                                          ? (aspectRatio < 0.8
+                                                ? 0.34
+                                                : aspectRatio < 1.15
+                                                ? 0.40
+                                                : 0.46)
+                                          : constraints.maxHeight < 720
+                                          ? 0.36
+                                          : 0.48;
+                                      final maxVisualHeight =
+                                          constraints.maxHeight * heightFactor;
+                                      final maxVisualWidth =
+                                          MediaQuery.sizeOf(context).width -
+                                          safePadding.horizontal -
+                                          32;
+                                      // Fit the source frame inside the available player area.
+                                      final visualWidth = math.min(
+                                        maxVisualWidth,
+                                        maxVisualHeight * aspectRatio,
+                                      );
+                                      final visualHeight =
+                                          visualWidth / aspectRatio;
+                                      return AnimatedSize(
+                                        duration: const Duration(
+                                          milliseconds: 320,
                                         ),
-                                        child: SizedBox(
-                                          key: _compactPlayerVisualKey,
-                                          width: visualWidth,
-                                          height: visualHeight,
-                                          child: Stack(
-                                            clipBehavior: Clip.none,
-                                            children: [
-                                              Positioned.fill(
-                                                child: Container(
-                                                  decoration: BoxDecoration(
-                                                    color:
-                                                        mode ==
-                                                            PlayerViewMode.media
-                                                        ? Colors.black
-                                                        : Theme.of(
-                                                            context,
-                                                          ).scaffoldBackgroundColor,
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          16,
-                                                        ),
-                                                    boxShadow:
-                                                        ambientLightEnabled
-                                                        ? null
-                                                        : [
-                                                            BoxShadow(
-                                                              color: Colors
-                                                                  .black
-                                                                  .withValues(
-                                                                    alpha:
-                                                                        isDark
-                                                                        ? 0.6
-                                                                        : 0.15,
-                                                                  ),
-                                                              blurRadius: 24,
-                                                              offset:
-                                                                  const Offset(
-                                                                    0,
-                                                                    8,
-                                                                  ),
-                                                            ),
-                                                          ],
-                                                  ),
-                                                  key: _ambientVideoBoundsKey,
-                                                  clipBehavior: Clip.antiAlias,
-                                                  child: GestureDetector(
-                                                    behavior:
-                                                        HitTestBehavior.opaque,
-                                                    onTap: () => ctl.toggle(),
-                                                    child: PressAndHoldSpeedSurface(
-                                                      enabled:
+                                        curve: Curves.easeInOutCubic,
+                                        alignment: Alignment.center,
+                                        onEnd:
+                                            _scheduleQueueSheetPositionUpdate,
+                                        child: KeyedSubtree(
+                                          key: const ValueKey(
+                                            'compact-player-visual-frame',
+                                          ),
+                                          child: SizedBox(
+                                            key: _compactPlayerVisualKey,
+                                            width: visualWidth,
+                                            height: visualHeight,
+                                            child: Stack(
+                                              clipBehavior: Clip.none,
+                                              children: [
+                                                Positioned.fill(
+                                                  child: Container(
+                                                    decoration: BoxDecoration(
+                                                      color:
                                                           mode ==
-                                                          PlayerViewMode.media,
-                                                      child: AnimatedSwitcher(
-                                                      duration: const Duration(
-                                                        milliseconds: 240,
-                                                      ),
-                                                      switchInCurve:
-                                                          Curves.easeOut,
-                                                      switchOutCurve:
-                                                          Curves.easeIn,
-                                                      transitionBuilder:
-                                                          (child, animation) =>
-                                                              FadeTransition(
+                                                              PlayerViewMode
+                                                                  .media
+                                                          ? Colors.black
+                                                          : Theme.of(
+                                                              context,
+                                                            ).scaffoldBackgroundColor,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            16,
+                                                          ),
+                                                      boxShadow:
+                                                          ambientLightEnabled
+                                                          ? null
+                                                          : [
+                                                              BoxShadow(
+                                                                color: Colors
+                                                                    .black
+                                                                    .withValues(
+                                                                      alpha:
+                                                                          isDark
+                                                                          ? 0.6
+                                                                          : 0.15,
+                                                                    ),
+                                                                blurRadius: 24,
+                                                                offset:
+                                                                    const Offset(
+                                                                      0,
+                                                                      8,
+                                                                    ),
+                                                              ),
+                                                            ],
+                                                    ),
+                                                    key: _ambientVideoBoundsKey,
+                                                    clipBehavior:
+                                                        Clip.antiAlias,
+                                                    child: GestureDetector(
+                                                      behavior: HitTestBehavior
+                                                          .opaque,
+                                                      onTap: () => ctl.toggle(),
+                                                      child: PressAndHoldSpeedSurface(
+                                                        enabled:
+                                                            mode ==
+                                                            PlayerViewMode
+                                                                .media,
+                                                        child: AnimatedSwitcher(
+                                                          duration:
+                                                              const Duration(
+                                                                milliseconds:
+                                                                    240,
+                                                              ),
+                                                          switchInCurve:
+                                                              Curves.easeOut,
+                                                          switchOutCurve:
+                                                              Curves.easeIn,
+                                                          transitionBuilder:
+                                                              (
+                                                                child,
+                                                                animation,
+                                                              ) => FadeTransition(
                                                                 opacity:
                                                                     animation,
                                                                 child: child,
                                                               ),
-                                                      child: SizedBox.expand(
-                                                        key: ValueKey(mode),
-                                                        child:
-                                                            supportsDetachedDesktopPip &&
-                                                                ref.watch(
-                                                                  pictureInPictureProvider,
-                                                                )
-                                                            ? _pipNoticeSurface(
-                                                                engine,
-                                                              )
-                                                            : mode ==
-                                                                  PlayerViewMode
-                                                                      .media
-                                                            ? (snap.initialized
-                                                                  ? Stack(
-                                                                      fit: StackFit
-                                                                          .expand,
-                                                                      children: [
-                                                                        ThumbImage(
+                                                          child: SizedBox.expand(
+                                                            key: ValueKey(mode),
+                                                            child:
+                                                                supportsDetachedDesktopPip &&
+                                                                    ref.watch(
+                                                                      pictureInPictureProvider,
+                                                                    )
+                                                                ? _pipNoticeSurface(
+                                                                    engine,
+                                                                  )
+                                                                : mode ==
+                                                                      PlayerViewMode
+                                                                          .media
+                                                                ? (snap.initialized
+                                                                      ? Stack(
+                                                                          fit: StackFit
+                                                                              .expand,
+                                                                          children: [
+                                                                            ThumbImage(
+                                                                              seed: media.id,
+                                                                              mediaId: media.id,
+                                                                              localPath: media.localPath,
+                                                                              expand: true,
+                                                                            ),
+                                                                            if (engine.videoAspectRatio !=
+                                                                                null)
+                                                                              _videoSurface(
+                                                                                engine,
+                                                                              ),
+                                                                            if (videoLyricsSettings.enabled)
+                                                                              VideoLyricsOverlay(
+                                                                                key: ValueKey(
+                                                                                  'compact-video-lyrics-${media.id}',
+                                                                                ),
+                                                                                media: media,
+                                                                                engine: engine,
+                                                                                settings: videoLyricsSettings,
+                                                                              ),
+                                                                          ],
+                                                                        )
+                                                                      : ThumbImage(
                                                                           seed:
                                                                               media.id,
                                                                           mediaId:
@@ -3358,208 +3613,127 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                                                               media.localPath,
                                                                           expand:
                                                                               true,
-                                                                        ),
-                                                                        if (engine.videoAspectRatio !=
-                                                                            null)
-                                                                          _videoSurface(
-                                                                            engine,
-                                                                          ),
-                                                                        if (videoLyricsSettings
-                                                                            .enabled)
-                                                                          VideoLyricsOverlay(
-                                                                            key: ValueKey(
-                                                                              'compact-video-lyrics-${media.id}',
-                                                                            ),
-                                                                            media:
-                                                                                media,
-                                                                            engine:
-                                                                                engine,
-                                                                            settings:
-                                                                                videoLyricsSettings,
-                                                                          ),
-                                                                      ],
-                                                                    )
-                                                                  : ThumbImage(
-                                                                      seed: media
-                                                                          .id,
-                                                                      mediaId:
-                                                                          media
-                                                                              .id,
-                                                                      localPath:
-                                                                          media
-                                                                              .localPath,
-                                                                      expand:
-                                                                          true,
-                                                                    ))
-                                                            : _artworkImageSurface(
-                                                                media,
-                                                                engine,
-                                                                highRes: true,
-                                                      ),
-                                                    ),
+                                                                        ))
+                                                                : _artworkImageSurface(
+                                                                    media,
+                                                                    engine,
+                                                                    highRes:
+                                                                        true,
+                                                                  ),
+                                                          ),
+                                                        ),
                                                       ),
                                                     ),
                                                   ),
                                                 ),
-                                              ),
-                                            ],
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+
+                            SizedBox(height: verticalGap),
+
+                            // 3. Track Info (Title & Artist)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: InkWell(
+                                          borderRadius: BorderRadius.circular(
+                                            6,
+                                          ),
+                                          onTap: () =>
+                                              ref
+                                                      .read(
+                                                        videoOpenRequestProvider
+                                                            .notifier,
+                                                      )
+                                                      .state =
+                                                  media.id,
+                                          child: Text(
+                                            title,
+                                            key: _compactPlayerTitleKey,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 22,
+                                              fontWeight: FontWeight.w800,
+                                              color: textPrimary,
+                                              letterSpacing: -0.5,
+                                              height: 1.2,
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    );
-                                  },
-                                ),
-                              ),
-                            ),
-
-                          SizedBox(height: verticalGap),
-
-                          // 3. Track Info (Title & Artist)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 24),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: InkWell(
-                                        borderRadius: BorderRadius.circular(6),
-                                        onTap: () =>
-                                            ref
-                                                    .read(
-                                                      videoOpenRequestProvider
-                                                          .notifier,
-                                                    )
-                                                    .state =
-                                                media.id,
+                                      const SleepTimerButton(),
+                                      FavoriteButton(mediaId: media.id),
+                                    ],
+                                  ),
+                                  if (artist.isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    InkWell(
+                                      onTap: () =>
+                                          ref
+                                                  .read(
+                                                    creatorVideosRequestProvider
+                                                        .notifier,
+                                                  )
+                                                  .state =
+                                              artist,
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 2,
+                                        ),
                                         child: Text(
-                                          title,
-                                          key: _compactPlayerTitleKey,
-                                          maxLines: 2,
+                                          artist,
+                                          maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 22,
-                                            fontWeight: FontWeight.w800,
-                                            color: textPrimary,
-                                            letterSpacing: -0.5,
-                                            height: 1.2,
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w500,
+                                            color: textSub,
                                           ),
                                         ),
                                       ),
                                     ),
-                                    const SleepTimerButton(),
-                                    FavoriteButton(mediaId: media.id),
                                   ],
-                                ),
-                                if (artist.isNotEmpty) ...[
-                                  const SizedBox(height: 6),
-                                  InkWell(
-                                    onTap: () =>
-                                        ref
-                                                .read(
-                                                  creatorVideosRequestProvider
-                                                      .notifier,
-                                                )
-                                                .state =
-                                            artist,
-                                    borderRadius: BorderRadius.circular(6),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 2,
-                                      ),
-                                      child: Text(
-                                        artist,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w500,
-                                          color: textSub,
+                                  if (media.artist == null ||
+                                      media.artist!.isEmpty)
+                                    SizedBox(
+                                      width: 240,
+                                      height: 28,
+                                      child: InkWell(
+                                        key: const ValueKey(
+                                          'player-empty-creator-edit',
                                         ),
+                                        onTap: () => showMediaMetadataEditor(
+                                          context,
+                                          ref,
+                                          media,
+                                          focusCreator: true,
+                                        ),
+                                        child: const SizedBox.expand(),
                                       ),
                                     ),
-                                  ),
                                 ],
-                                if (media.artist == null ||
-                                    media.artist!.isEmpty)
-                                  SizedBox(
-                                    width: 240,
-                                    height: 28,
-                                    child: InkWell(
-                                      key: const ValueKey(
-                                        'player-empty-creator-edit',
-                                      ),
-                                      onTap: () => showMediaMetadataEditor(
-                                        context,
-                                        ref,
-                                        media,
-                                        focusCreator: true,
-                                      ),
-                                      child: const SizedBox.expand(),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-
-                          // 4. Seekbar + Time indicators underneath
-                          AnimatedOpacity(
-                            key: const ValueKey('compact-player-timeline'),
-                            opacity:
-                                useVideoOverlay && !keepVideoControlsVisible
-                                ? (_controlsVisible ? 1 : 0)
-                                : 1,
-                            duration: const Duration(milliseconds: 240),
-                            curve: Curves.easeInOut,
-                            child: IgnorePointer(
-                              ignoring:
-                                  useVideoOverlay &&
-                                  !keepVideoControlsVisible &&
-                                  !_controlsVisible,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                ),
-                                child: MobileTimeline(
-                                  engine: engine,
-                                  ctl: ctl,
-                                  preview: useVideoOverlay
-                                      ? _videoScrubPreview
-                                      : null,
-                                  previewSource: useVideoOverlay
-                                      ? media.localPath
-                                      : null,
-                                ),
                               ),
                             ),
-                          ),
 
-                          const SizedBox(height: 12),
-
-                          // 5. Transport Bar (Shuffle, Prev, Play/Pause Circle, Repeat)
-                          GestureDetector(
-                            key: const ValueKey('compact-player-expand-swipe'),
-                            behavior: HitTestBehavior.opaque,
-                            onVerticalDragStart: isNarrowWindow
-                                ? (_) => _playerExpandSwipeDistance = 0
-                                : null,
-                            onVerticalDragUpdate: isNarrowWindow
-                                ? (details) => _playerExpandSwipeDistance +=
-                                      details.delta.dy
-                                : null,
-                            onVerticalDragEnd: isNarrowWindow
-                                ? (_) {
-                                    if (_playerExpandSwipeDistance < -48) {
-                                      ref
-                                              .read(cinemaModeProvider.notifier)
-                                              .state =
-                                          true;
-                                    }
-                                  }
-                                : null,
-                            child: AnimatedOpacity(
-                              key: const ValueKey('compact-player-transport'),
+                            // 4. Seekbar + Time indicators underneath
+                            AnimatedOpacity(
+                              key: const ValueKey('compact-player-timeline'),
                               opacity:
                                   useVideoOverlay && !keepVideoControlsVisible
                                   ? (_controlsVisible ? 1 : 0)
@@ -3573,200 +3747,258 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                     !_controlsVisible,
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
+                                    horizontal: 14,
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceEvenly,
-                                    children: [
-                                      // Shuffle
-                                      PlaybackShuffleButton(
-                                        iconSize: 26,
-                                        activeColor: transportArrowColor,
-                                        inactiveColor: transportArrowColor,
-                                      ),
+                                  child: MobileTimeline(
+                                    engine: engine,
+                                    ctl: ctl,
+                                    preview: useVideoOverlay
+                                        ? _videoScrubPreview
+                                        : null,
+                                    previewSource: useVideoOverlay
+                                        ? media.localPath
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                            ),
 
-                                      // Skip Previous
-                                      IconButton(
-                                        tooltip: ref.tr('prev_video'),
-                                        icon: TransportIcon.previous(
-                                          size: compactSkipSize,
-                                          color: transportArrowColor,
+                            const SizedBox(height: 12),
+
+                            // 5. Transport Bar (Shuffle, Prev, Play/Pause Circle, Repeat)
+                            GestureDetector(
+                              key: const ValueKey(
+                                'compact-player-expand-swipe',
+                              ),
+                              behavior: HitTestBehavior.opaque,
+                              onVerticalDragStart: isNarrowWindow
+                                  ? (_) => _playerExpandSwipeDistance = 0
+                                  : null,
+                              onVerticalDragUpdate: isNarrowWindow
+                                  ? (details) => _playerExpandSwipeDistance +=
+                                        details.delta.dy
+                                  : null,
+                              onVerticalDragEnd: isNarrowWindow
+                                  ? (_) {
+                                      if (_playerExpandSwipeDistance < -48) {
+                                        ref
+                                                .read(
+                                                  cinemaModeProvider.notifier,
+                                                )
+                                                .state =
+                                            true;
+                                      }
+                                    }
+                                  : null,
+                              child: AnimatedOpacity(
+                                key: const ValueKey('compact-player-transport'),
+                                opacity:
+                                    useVideoOverlay && !keepVideoControlsVisible
+                                    ? (_controlsVisible ? 1 : 0)
+                                    : 1,
+                                duration: const Duration(milliseconds: 240),
+                                curve: Curves.easeInOut,
+                                child: IgnorePointer(
+                                  ignoring:
+                                      useVideoOverlay &&
+                                      !keepVideoControlsVisible &&
+                                      !_controlsVisible,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceEvenly,
+                                      children: [
+                                        // Shuffle
+                                        PlaybackShuffleButton(
+                                          iconSize: 26,
+                                          activeColor: transportArrowColor,
+                                          inactiveColor: transportArrowColor,
                                         ),
-                                        onPressed: () => ctl.playPrev(),
-                                      ),
 
-                                      // Play / Pause Button
-                                      Material(
-                                        color: Colors.transparent,
-                                        shape: const CircleBorder(),
-                                        elevation: 0,
-                                        child: InkWell(
-                                          customBorder: const CircleBorder(),
-                                          onTap: () => ctl.toggle(),
-                                          child: Padding(
-                                            padding: const EdgeInsets.all(16),
-                                            child: _playPauseGlyph(
-                                              snap.isPlaying,
-                                              compactPlayPauseSize,
-                                              playIconColor,
+                                        // Skip Previous
+                                        IconButton(
+                                          tooltip: ref.tr('prev_video'),
+                                          icon: TransportIcon.previous(
+                                            size: compactSkipSize,
+                                            color: transportArrowColor,
+                                          ),
+                                          onPressed: () => ctl.playPrev(),
+                                        ),
+
+                                        // Play / Pause Button
+                                        Material(
+                                          color: Colors.transparent,
+                                          shape: const CircleBorder(),
+                                          elevation: 0,
+                                          child: InkWell(
+                                            customBorder: const CircleBorder(),
+                                            onTap: () => ctl.toggle(),
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(16),
+                                              child: _playPauseGlyph(
+                                                snap.isPlaying,
+                                                compactPlayPauseSize,
+                                                playIconColor,
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ),
 
-                                      // Skip Next
-                                      IconButton(
-                                        tooltip: ref.tr('next_video'),
-                                        icon: SkipNextIcon(
-                                          size: compactSkipSize,
-                                          color: transportArrowColor,
+                                        // Skip Next
+                                        IconButton(
+                                          tooltip: ref.tr('next_video'),
+                                          icon: SkipNextIcon(
+                                            size: compactSkipSize,
+                                            color: transportArrowColor,
+                                          ),
+                                          onPressed: () => ctl.playNext(),
                                         ),
-                                        onPressed: () => ctl.playNext(),
-                                      ),
 
-                                      // Repeat
-                                      IconButton(
-                                        tooltip: q.repeat == 'one'
-                                            ? ref.tr('repeat_one')
-                                            : (q.repeat == 'off'
-                                                  ? ref.tr('repeat_off')
-                                                  : ref.tr('repeat_all')),
-                                        icon: RepeatIcon(
-                                          size: 26,
-                                          color: transportArrowColor,
-                                          repeatMode: q.repeat,
+                                        // Repeat
+                                        IconButton(
+                                          tooltip: q.repeat == 'one'
+                                              ? ref.tr('repeat_one')
+                                              : (q.repeat == 'off'
+                                                    ? ref.tr('repeat_off')
+                                                    : ref.tr('repeat_all')),
+                                          icon: RepeatIcon(
+                                            size: 26,
+                                            color: transportArrowColor,
+                                            repeatMode: q.repeat,
+                                          ),
+                                          onPressed: () {
+                                            ref
+                                                .read(queueProvider.notifier)
+                                                .cycleRepeat();
+                                          },
                                         ),
-                                        onPressed: () {
-                                          ref
-                                              .read(queueProvider.notifier)
-                                              .cycleRepeat();
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-
-                          const SizedBox(height: 18),
-
-                          // Keep queue access below the playback controls so
-                          // it does not interrupt the video, timeline, or
-                          // transport row.
-                          if (!lockQueueOpen && !showQueueSheet)
-                            GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onVerticalDragStart: (_) =>
-                                  _queueButtonSwipeDistance = 0,
-                              onVerticalDragUpdate: (details) {
-                                _queueButtonSwipeDistance += details.delta.dy;
-                              },
-                              onVerticalDragEnd: (_) {
-                                if (_queueButtonSwipeDistance < -16) {
-                                  _openCompactQueue();
-                                }
-                              },
-                              child: Align(
-                                alignment: Alignment.center,
-                                child: TextButton.icon(
-                                  key: const ValueKey(
-                                    'compact-next-content-button',
-                                  ),
-                                  onPressed: _openCompactQueue,
-                                  icon: const Icon(
-                                    Icons.keyboard_arrow_up_rounded,
-                                    size: 26,
-                                  ),
-                                  label: Text(ref.tr('next_contents')),
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: textSub,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                      vertical: 4,
-                                    ),
-                                    minimumSize: const Size(0, 44),
-                                    textStyle: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
+                                      ],
                                     ),
                                   ),
                                 ),
                               ),
                             ),
 
-                          SizedBox(height: verticalGap),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
+                            const SizedBox(height: 18),
 
-            // Slide-up queue sheet for mobile
-            if (showQueueSheet)
-              Positioned.fill(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    // The player body is shorter than the window when the
-                    // transport bar is outside it. Size the sheet from this
-                    // actual body, otherwise an expanded sheet can start above
-                    // the window and clip its handle/header.
-                    // The expanded sheet covers the whole player body so the
-                    // track title and controls behind it cannot peek above it.
-                    final sheetTop = _queueSheetExpanded
-                        ? 0.0
-                        : (_queueSheetTop ?? constraints.maxHeight * 0.48)
-                              .clamp(
-                                0.0,
-                                math.max(0.0, constraints.maxHeight - 120),
-                              )
-                              .toDouble();
-                    return Stack(
-                      children: [
-                        AnimatedPositioned(
-                          duration: const Duration(milliseconds: 320),
-                          curve: Curves.easeOutCubic,
-                          top: sheetTop,
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: SafeArea(
-                            top: _queueSheetExpanded,
-                            bottom: false,
-                            child: QueuePanel(
-                              width: double.infinity,
-                              ambient: ambientLightEnabled,
-                              opaqueSurface: true,
-                              margin: EdgeInsets.zero,
-                              showCompactPreview: _queueSheetExpanded,
-                              compactPreview: SizedBox(
-                                width: 112,
-                                height: 63,
-                                child: ThumbImage(
-                                  seed: media.id,
-                                  mediaId: media.id,
-                                  localPath: media.localPath,
-                                  expand: true,
+                            // Keep queue access below the playback controls so
+                            // it does not interrupt the video, timeline, or
+                            // transport row.
+                            if (!lockQueueOpen && !showQueueSheet)
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onVerticalDragStart: (_) =>
+                                    _queueButtonSwipeDistance = 0,
+                                onVerticalDragUpdate: (details) {
+                                  _queueButtonSwipeDistance += details.delta.dy;
+                                },
+                                onVerticalDragEnd: (_) {
+                                  if (_queueButtonSwipeDistance < -16) {
+                                    _openCompactQueue();
+                                  }
+                                },
+                                child: Align(
+                                  alignment: Alignment.center,
+                                  child: TextButton.icon(
+                                    key: const ValueKey(
+                                      'compact-next-content-button',
+                                    ),
+                                    onPressed: _openCompactQueue,
+                                    icon: const Icon(
+                                      Icons.keyboard_arrow_up_rounded,
+                                      size: 26,
+                                    ),
+                                    label: Text(ref.tr('next_contents')),
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: textSub,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 4,
+                                      ),
+                                      minimumSize: const Size(0, 44),
+                                      textStyle: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
-                              onToggleExpanded: () {
-                                setState(
-                                  () => _queueSheetExpanded =
-                                      !_queueSheetExpanded,
-                                );
-                              },
-                              onClose: _closeCompactQueue,
-                            ),
-                          ),
+
+                            SizedBox(height: verticalGap),
+                          ],
                         ),
-                      ],
+                      ),
                     );
                   },
                 ),
               ),
+
+              // Slide-up queue sheet for mobile
+              if (showQueueSheet)
+                Positioned.fill(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      // The player body is shorter than the window when the
+                      // transport bar is outside it. Size the sheet from this
+                      // actual body, otherwise an expanded sheet can start above
+                      // the window and clip its handle/header.
+                      // The expanded sheet covers the whole player body so the
+                      // track title and controls behind it cannot peek above it.
+                      final sheetTop = _queueSheetExpanded
+                          ? 0.0
+                          : (_queueSheetTop ?? constraints.maxHeight * 0.48)
+                                .clamp(
+                                  0.0,
+                                  math.max(0.0, constraints.maxHeight - 120),
+                                )
+                                .toDouble();
+                      return Stack(
+                        children: [
+                          AnimatedPositioned(
+                            duration: const Duration(milliseconds: 320),
+                            curve: Curves.easeOutCubic,
+                            top: sheetTop,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: SafeArea(
+                              top: _queueSheetExpanded,
+                              bottom: false,
+                              child: QueuePanel(
+                                width: double.infinity,
+                                ambient: ambientLightEnabled,
+                                opaqueSurface: true,
+                                margin: EdgeInsets.zero,
+                                showCompactPreview: _queueSheetExpanded,
+                                compactPreview: SizedBox(
+                                  width: 112,
+                                  height: 63,
+                                  child: ThumbImage(
+                                    seed: media.id,
+                                    mediaId: media.id,
+                                    localPath: media.localPath,
+                                    expand: true,
+                                  ),
+                                ),
+                                onToggleExpanded: () {
+                                  setState(
+                                    () => _queueSheetExpanded =
+                                        !_queueSheetExpanded,
+                                  );
+                                },
+                                onClose: _closeCompactQueue,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
             ],
           ),
         ),
