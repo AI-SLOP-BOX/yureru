@@ -212,7 +212,9 @@ class VideoScrubPreviewController extends ChangeNotifier {
     _pendingPosition = position;
     _seekTimer?.cancel();
     _seekTimer = Timer(
-      immediate ? Duration.zero : const Duration(milliseconds: 110),
+      immediate
+          ? Duration.zero
+          : Duration(milliseconds: Platform.isAndroid ? 50 : 110),
       _drainSeeks,
     );
   }

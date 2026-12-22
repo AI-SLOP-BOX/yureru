@@ -53,8 +53,6 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
   String? _lyricsViewedFromMediaId;
   double _headerSwipeDistance = 0;
   bool _queueSearchOpen = false;
-  int? _queueReorderPointer;
-  Offset? _queueReorderStart;
 
   void _removeQueueItem(int queueIndex) {
     final removesCurrent = ref.read(queueProvider).index == queueIndex;
@@ -118,7 +116,6 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
 
   Widget _queueReorderHandle({
     required int index,
-    required List<int> displayIndices,
     required bool compact,
     required Color color,
   }) {
@@ -126,51 +123,18 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
       cursor: SystemMouseCursors.grab,
       child: SizedBox(
         key: ValueKey('queue-reorder-handle-$index'),
-        width: 48,
-        height: 48,
+        width: compact ? 34 : 48,
+        height: compact ? 34 : 48,
         child: Center(
           child: AppSvgIcon(
             'playlist_reorder',
-            size: 14,
+            size: compact ? 10 : 14,
             color: color.withValues(alpha: 0.75),
           ),
         ),
       ),
     );
-    if (!compact) {
-      return ReorderableDragStartListener(index: index, child: child);
-    }
-
-    return Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: (event) {
-        _queueReorderPointer = event.pointer;
-        _queueReorderStart = event.position;
-      },
-      onPointerUp: (event) {
-        if (event.pointer != _queueReorderPointer) return;
-        final start = _queueReorderStart;
-        _queueReorderPointer = null;
-        _queueReorderStart = null;
-        if (start == null) return;
-        final delta = event.position - start;
-        if (delta.dy.abs() < 12 || delta.dy.abs() <= delta.dx.abs()) return;
-        final targetDisplayIndex = index + (delta.dy < 0 ? -1 : 1);
-        if (targetDisplayIndex < 0 ||
-            targetDisplayIndex >= displayIndices.length) {
-          return;
-        }
-        ref
-            .read(queueProvider.notifier)
-            .move(displayIndices[index], displayIndices[targetDisplayIndex]);
-      },
-      onPointerCancel: (event) {
-        if (event.pointer != _queueReorderPointer) return;
-        _queueReorderPointer = null;
-        _queueReorderStart = null;
-      },
-      child: child,
-    );
+    return ReorderableDragStartListener(index: index, child: child);
   }
 
   @override
@@ -267,6 +231,26 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
       });
     }
     _lastQueueOrder = q.queue;
+    final lyricsTabs = QueueLyricsTabs(
+      showLyrics: showLyrics,
+      queueCount: q.queue.length,
+      showLyricsTab: showLyricsTab,
+      showQueueTab: !editingLyrics,
+      onQueue: () {
+        _lyricsViewedFromMediaId = null;
+        ref.read(queueLyricsPreferenceProvider.notifier).state =
+            QueueLyricsPreference.queue;
+        ref.read(lyricsPanelProvider.notifier).state = false;
+        ref.read(queueVisibleProvider.notifier).state = true;
+      },
+      onLyrics: () {
+        _lyricsViewedFromMediaId = currentMedia?.id;
+        ref.read(queueLyricsPreferenceProvider.notifier).state =
+            QueueLyricsPreference.lyrics;
+        ref.read(queueVisibleProvider.notifier).state = true;
+        ref.read(lyricsPanelProvider.notifier).state = true;
+      },
+    );
     return SizedBox(
       width: widget.width,
       child: FrostedPanel(
@@ -292,6 +276,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
               children: [
                 if (widget.onToggleExpanded != null)
                   GestureDetector(
+                    key: const ValueKey('queue-sheet-stage-handle'),
                     behavior: HitTestBehavior.opaque,
                     onTap: widget.onToggleExpanded,
                     onVerticalDragStart: (_) => _headerSwipeDistance = 0,
@@ -306,7 +291,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                       }
                     },
                     child: SizedBox(
-                      height: 26,
+                      height: 44,
                       width: double.infinity,
                       child: Center(
                         child: Row(
@@ -386,74 +371,73 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
                   child: Row(
                     children: [
-                      if (_queueSearchOpen && compactQueue)
+                      if (compactQueue)
                         Expanded(
-                          child: TextField(
-                            controller: _queueSearchController,
-                            autofocus: true,
-                            onChanged: (_) => setState(() {}),
-                            textInputAction: TextInputAction.search,
-                            decoration: InputDecoration(
-                              isDense: true,
-                              hintText: ref.tr('search_queue'),
-                              prefixIcon: const Icon(Icons.search_rounded),
-                              prefixIconConstraints: const BoxConstraints(
-                                minWidth: 38,
-                                minHeight: 38,
-                              ),
-                              border: InputBorder.none,
+                          child: Container(
+                            key: const ValueKey('queue-tabs-search-boundary'),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            decoration: BoxDecoration(
+                              border: Border.all(color: themeBorder(context)),
+                              borderRadius: BorderRadius.circular(22),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: _queueSearchOpen
+                                      ? TextField(
+                                          controller: _queueSearchController,
+                                          autofocus: true,
+                                          onChanged: (_) => setState(() {}),
+                                          textInputAction:
+                                              TextInputAction.search,
+                                          decoration: InputDecoration(
+                                            isDense: true,
+                                            hintText: ref.tr('search_queue'),
+                                            prefixIcon: const Icon(
+                                              Icons.search_rounded,
+                                            ),
+                                            prefixIconConstraints:
+                                                const BoxConstraints(
+                                                  minWidth: 38,
+                                                  minHeight: 38,
+                                                ),
+                                            border: InputBorder.none,
+                                          ),
+                                        )
+                                      : SingleChildScrollView(
+                                          scrollDirection: Axis.horizontal,
+                                          child: lyricsTabs,
+                                        ),
+                                ),
+                                if (!editingLyrics)
+                                  IconButton(
+                                    key: const ValueKey('queue-search-button'),
+                                    tooltip: ref.tr(
+                                      _queueSearchOpen
+                                          ? 'close'
+                                          : 'search_queue',
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      setState(() {
+                                        _queueSearchOpen = !_queueSearchOpen;
+                                        if (!_queueSearchOpen) {
+                                          _queueSearchController.clear();
+                                        }
+                                      });
+                                    },
+                                    icon: Icon(
+                                      _queueSearchOpen
+                                          ? Icons.close_rounded
+                                          : Icons.search_rounded,
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         )
                       else
-                        QueueLyricsTabs(
-                          showLyrics: showLyrics,
-                          queueCount: q.queue.length,
-                          showLyricsTab: showLyricsTab,
-                          showQueueTab: !editingLyrics,
-                          onQueue: () {
-                            _lyricsViewedFromMediaId = null;
-                            ref
-                                .read(queueLyricsPreferenceProvider.notifier)
-                                .state = QueueLyricsPreference
-                                .queue;
-                            ref.read(lyricsPanelProvider.notifier).state =
-                                false;
-                            ref.read(queueVisibleProvider.notifier).state =
-                                true;
-                          },
-                          onLyrics: () {
-                            _lyricsViewedFromMediaId = currentMedia?.id;
-                            ref
-                                .read(queueLyricsPreferenceProvider.notifier)
-                                .state = QueueLyricsPreference
-                                .lyrics;
-                            ref.read(queueVisibleProvider.notifier).state =
-                                true;
-                            ref.read(lyricsPanelProvider.notifier).state = true;
-                          },
-                        ),
-                      if (compactQueue && !editingLyrics)
-                        IconButton(
-                          key: const ValueKey('queue-search-button'),
-                          tooltip: ref.tr(
-                            _queueSearchOpen ? 'close' : 'search_queue',
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () {
-                            setState(() {
-                              _queueSearchOpen = !_queueSearchOpen;
-                              if (!_queueSearchOpen) {
-                                _queueSearchController.clear();
-                              }
-                            });
-                          },
-                          icon: Icon(
-                            _queueSearchOpen
-                                ? Icons.close_rounded
-                                : Icons.search_rounded,
-                          ),
-                        ),
+                        lyricsTabs,
                       if (widget.onClose != null) ...[
                         const Spacer(),
                         IconButton(
@@ -786,7 +770,6 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                     const SizedBox(width: 2),
                                     _queueReorderHandle(
                                       index: i,
-                                      displayIndices: displayIndices,
                                       compact:
                                           compactQueue ||
                                           defaultTargetPlatform ==

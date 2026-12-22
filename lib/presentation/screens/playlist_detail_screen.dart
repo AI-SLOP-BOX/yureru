@@ -945,26 +945,34 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
                                             !_selectionMode)
                                           Tooltip(
                                             message: ref.tr('drag_to_reorder'),
-                                            child: SizedBox(
-                                              width: 36,
-                                              height: 36,
-                                              child:
-                                                  !isDesktop && !pointerHovering
-                                                  ? ReorderableDelayedDragStartListener(
-                                                      index: i,
-                                                      child: const AppSvgIcon(
-                                                        'playlist_reorder',
-                                                        size: 7,
-                                                      ),
-                                                    )
-                                                  : ReorderableDragStartListener(
-                                                      index: i,
-                                                      child: const AppSvgIcon(
-                                                        'playlist_reorder',
-                                                        size: 7,
+                                            child:
+                                                !isDesktop && !pointerHovering
+                                                ? ReorderableDelayedDragStartListener(
+                                                    index: i,
+                                                    child: const SizedBox(
+                                                      width: 48,
+                                                      height: 48,
+                                                      child: Center(
+                                                        child: AppSvgIcon(
+                                                          'playlist_reorder',
+                                                          size: 12,
+                                                        ),
                                                       ),
                                                     ),
-                                            ),
+                                                  )
+                                                : ReorderableDragStartListener(
+                                                    index: i,
+                                                    child: const SizedBox(
+                                                      width: 48,
+                                                      height: 48,
+                                                      child: Center(
+                                                        child: AppSvgIcon(
+                                                          'playlist_reorder',
+                                                          size: 12,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
                                           ),
                                       ],
                                     ),

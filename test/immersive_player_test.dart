@@ -240,6 +240,39 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('swiping down from the top edge exits phone cinema', (
+    tester,
+  ) async {
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    container.read(cinemaModeProvider.notifier).state = true;
+    await _settle(tester);
+
+    final gesture = await tester.startGesture(const Offset(195, 24));
+    await gesture.moveBy(const Offset(0, 120));
+    await gesture.up();
+    await _settle(tester);
+
+    expect(container.read(cinemaModeProvider), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('swiping upward from the bottom edge expands phone player', (
+    tester,
+  ) async {
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    await _settle(tester);
+
+    final gesture = await tester.startGesture(const Offset(195, 820));
+    await gesture.moveBy(const Offset(0, -120));
+    await gesture.up();
+    await _settle(tester);
+
+    expect(container.read(cinemaModeProvider), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('cinema fullscreen keeps title and creator on screen', (
     tester,
   ) async {

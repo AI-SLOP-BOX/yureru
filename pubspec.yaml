@@ -1,7 +1,7 @@
 name: yureru
 description: "Local videos, enjoyed like a music player."
 publish_to: 'none'
-version: 1.1.1+187
+version: 1.1.2+188
 environment:
   sdk: ^3.11.4
 dependencies:

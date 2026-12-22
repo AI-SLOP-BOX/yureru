@@ -75,4 +75,43 @@ void main() {
     expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('swiping the mini player upward opens the full player', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final engine = _StreamingEngine();
+    var expanded = false;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          engineProvider.overrideWithValue(engine),
+          repositoryProvider.overrideWithValue(InMemoryLibraryRepository()),
+        ],
+        child: MaterialApp(
+          home: Scaffold(body: MiniPlayer(onExpand: () => expanded = true)),
+        ),
+      ),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MiniPlayer)),
+    );
+    final media = MediaItem(title: 'Track', localPath: '/track.mp4');
+    await (container.read(repositoryProvider) as InMemoryLibraryRepository)
+        .saveMedia([media]);
+    await container.read(libraryProvider.notifier).load();
+    container.read(queueProvider.notifier).start([media.id], shuffle: false);
+    await tester.pump();
+
+    final surface = find.byKey(const ValueKey('mini-player-expand-swipe'));
+    expect(surface, findsOneWidget);
+    await tester.drag(surface, const Offset(0, -60));
+    await tester.pump();
+
+    expect(expanded, isTrue);
+    expect(find.byType(Slider), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

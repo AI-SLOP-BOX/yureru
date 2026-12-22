@@ -81,6 +81,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
   bool _ambientBoundsNeeded = false;
   bool _ambientSourceInstallScheduled = false;
   bool? _ambientSourceEnabled;
+  String? _scrubPreviewWarmSource;
   StreamSubscription? _sub;
   bool _controlsVisible = false;
   bool _isPlaybackPlaying = false;
@@ -92,6 +93,8 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
   Timer? _compactCinemaHideTimer;
   bool _compactCinemaControlsVisible = false;
   double _compactCinemaSwipeDistance = 0;
+  int? _compactCinemaSwipePointer;
+  Offset? _compactCinemaSwipeStart;
 
   // Linear drag scrub over the video
   bool _isLinearDragging = false;
@@ -101,6 +104,8 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
   bool _queueSheetExpanded = false;
   double _queueButtonSwipeDistance = 0;
   double _playerExpandSwipeDistance = 0;
+  int? _playerExpandSwipePointer;
+  Offset? _playerExpandSwipeStart;
   bool _queuePositionReportScheduled = false;
   double? _queueSheetTop;
   String? _visualAspectRatioKey;
@@ -921,6 +926,30 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
     // at every responsive size so the primary action remains visually primary.
     final playPauseIconSize = previousNextIconSize * 60 / 34;
     final isCinema = ref.watch(cinemaModeProvider);
+    if (Platform.isAndroid &&
+        mode == PlayerViewMode.media &&
+        !isCinema &&
+        snap.initialized &&
+        _scrubPreviewWarmSource != media.localPath) {
+      _scrubPreviewWarmSource = media.localPath;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            ref.read(queueProvider).currentId != media.id ||
+            ref.read(playerViewModeProvider) != PlayerViewMode.media ||
+            ref.read(cinemaModeProvider)) {
+          return;
+        }
+        // Android's decoder startup can take longer than a finger stays on
+        // the seek bar. Warm a muted, paused preview decoder while the video
+        // is already playing so drag updates can show frames immediately.
+        unawaited(
+          _videoScrubPreview.prepare(
+            media.localPath,
+            position: engine.snapshot.position,
+          ),
+        );
+      });
+    }
     final exitExpandedShortcut = ref
         .watch(keyboardShortcutsProvider)[AppShortcutAction.exitExpandedView]!
         .label(macOS: defaultTargetPlatform == TargetPlatform.macOS);
@@ -2336,20 +2365,44 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
       backgroundColor: mode == PlayerViewMode.media
           ? Colors.black
           : Theme.of(context).scaffoldBackgroundColor,
-      body: GestureDetector(
-        key: const ValueKey('compact-cinema-swipe-surface'),
-        behavior: HitTestBehavior.opaque,
-        onTap: _showCompactCinemaControls,
-        onVerticalDragStart: (_) => _compactCinemaSwipeDistance = 0,
-        onVerticalDragUpdate: (details) {
-          _compactCinemaSwipeDistance += details.delta.dy;
+      body: Listener(
+        onPointerDown: (event) {
+          if (event.kind != PointerDeviceKind.touch ||
+              event.localPosition.dy > 128) {
+            return;
+          }
+          _compactCinemaSwipePointer = event.pointer;
+          _compactCinemaSwipeStart = event.localPosition;
         },
-        onVerticalDragEnd: (_) {
-          if (_compactCinemaSwipeDistance > 48) {
+        onPointerUp: (event) {
+          if (event.pointer != _compactCinemaSwipePointer) return;
+          final start = _compactCinemaSwipeStart;
+          _compactCinemaSwipePointer = null;
+          _compactCinemaSwipeStart = null;
+          if (start != null && event.localPosition.dy > start.dy + 48) {
             ref.read(cinemaModeProvider.notifier).state = false;
           }
         },
-        child: Stack(
+        onPointerCancel: (event) {
+          if (event.pointer == _compactCinemaSwipePointer) {
+            _compactCinemaSwipePointer = null;
+            _compactCinemaSwipeStart = null;
+          }
+        },
+        child: GestureDetector(
+          key: const ValueKey('compact-cinema-swipe-surface'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _showCompactCinemaControls,
+          onVerticalDragStart: (_) => _compactCinemaSwipeDistance = 0,
+          onVerticalDragUpdate: (details) {
+            _compactCinemaSwipeDistance += details.delta.dy;
+          },
+          onVerticalDragEnd: (_) {
+            if (_compactCinemaSwipeDistance > 48) {
+              ref.read(cinemaModeProvider.notifier).state = false;
+            }
+          },
+          child: Stack(
           fit: StackFit.expand,
           children: [
             mode == PlayerViewMode.media
@@ -2517,6 +2570,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
               ),
             ),
           ],
+          ),
         ),
       ),
     );
@@ -2591,9 +2645,35 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
         backgroundColor: ambientLightEnabled && mode == PlayerViewMode.media
             ? Colors.transparent
             : Theme.of(context).scaffoldBackgroundColor,
-        body: Stack(
-          key: _compactPlayerStackKey,
-          children: [
+        body: Listener(
+          onPointerDown: (event) {
+            if (!isNarrowWindow || event.kind != PointerDeviceKind.touch) {
+              return;
+            }
+            final height = MediaQuery.sizeOf(context).height;
+            if (event.localPosition.dy >= height - 180) {
+              _playerExpandSwipePointer = event.pointer;
+              _playerExpandSwipeStart = event.localPosition;
+            }
+          },
+          onPointerUp: (event) {
+            if (event.pointer != _playerExpandSwipePointer) return;
+            final start = _playerExpandSwipeStart;
+            _playerExpandSwipePointer = null;
+            _playerExpandSwipeStart = null;
+            if (start != null && event.localPosition.dy < start.dy - 48) {
+              ref.read(cinemaModeProvider.notifier).state = true;
+            }
+          },
+          onPointerCancel: (event) {
+            if (event.pointer == _playerExpandSwipePointer) {
+              _playerExpandSwipePointer = null;
+              _playerExpandSwipeStart = null;
+            }
+          },
+          child: Stack(
+            key: _compactPlayerStackKey,
+            children: [
             // Keep the tap-away layer behind playback controls. The queue sheet
             // itself remains above them, while controls outside it stay usable.
             if (showQueueSheet)
@@ -3676,7 +3756,8 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                   },
                 ),
               ),
-          ],
+            ],
+          ),
         ),
       ),
     );

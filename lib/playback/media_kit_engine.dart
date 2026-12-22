@@ -1191,12 +1191,26 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       // of risking a process-wide abort from an optional ambient effect.
       image = await _ambientFrameSource?.call();
       if (image == null) return null;
-      final pixels = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (pixels == null) return null;
+      var pixels = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      // Android may composite the decoder texture outside the RepaintBoundary.
+      // In that case Flutter captures the black backing layer and the ambient
+      // effect appears absent even though the video is visible. Use mpv's
+      // native snapshot only for that empty Android capture. Keep the regular
+      // lightweight Flutter capture on other platforms and for real dark
+      // frames.
+      if (Platform.isAndroid &&
+          pixels != null &&
+          _ambientCaptureLooksBlack(pixels)) {
+        image.dispose();
+        image = await _captureAndroidAmbientFrame();
+        pixels = await image?.toByteData(format: ui.ImageByteFormat.rawRgba);
+      }
+      final capturedImage = image;
+      if (pixels == null || capturedImage == null) return null;
       final sampled = sampleAmbientEdges(
         pixels.buffer.asUint8List(pixels.offsetInBytes, pixels.lengthInBytes),
-        image.width,
-        image.height,
+        capturedImage.width,
+        capturedImage.height,
       );
       final previous = _previousAmbientEdges;
       final smoothed = previous == null
@@ -1229,6 +1243,40 @@ class MediaKitPlaybackEngine implements PlaybackEngine {
       return null;
     } finally {
       image?.dispose();
+    }
+  }
+
+  bool _ambientCaptureLooksBlack(ByteData pixels) {
+    final bytes = pixels.buffer.asUint8List(
+      pixels.offsetInBytes,
+      pixels.lengthInBytes,
+    );
+    if (bytes.length < 4) return true;
+    var samples = 0;
+    var visibleSamples = 0;
+    for (var offset = 0; offset + 3 < bytes.length; offset += 64) {
+      samples++;
+      if (bytes[offset] > 16 ||
+          bytes[offset + 1] > 16 ||
+          bytes[offset + 2] > 16) {
+        visibleSamples++;
+      }
+    }
+    return samples > 0 && visibleSamples / samples < 0.015;
+  }
+
+  Future<ui.Image?> _captureAndroidAmbientFrame() async {
+    try {
+      final bytes = await _player?.screenshot(format: 'image/jpeg');
+      if (bytes == null || bytes.isEmpty) return null;
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 480);
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
+    } catch (_) {
+      return null;
     }
   }
 

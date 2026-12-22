@@ -34,14 +34,11 @@ class AmbientRoomGlowCanvas extends ConsumerWidget {
     }
     return LayoutBuilder(
       builder: (context, constraints) {
-        final aperture = ref.watch(ambientVideoApertureProvider);
-        final isVideoMode =
-            ref.watch(playerViewModeProvider) == PlayerViewMode.media &&
-            ref.read(engineProvider).videoAspectRatio != null;
-        // Do not show an unmasked first frame while the player bounds are
-        // still being measured. Once available, the glow remains in the app
-        // area around the player and is cut out over the video itself.
-        if (isVideoMode && aperture == null) return const SizedBox.expand();
+        // The canvas is behind the player surface, so it is safe to show the
+        // sampled glow before the video aperture has been measured. Hiding
+        // the entire canvas here made ambient lighting disappear in the
+        // regular player when its first bounds report arrived late. The video
+        // itself remains on top and is never covered by this background.
         // A moderate final blur removes the last scanline-like edge streaks
         // while preserving the broad color gradients of the room glow.
         final sigma = (constraints.maxHeight * 0.015)
