@@ -91,6 +91,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
   Timer? _pendingVideoTapTimer;
   Timer? _compactCinemaHideTimer;
   bool _compactCinemaControlsVisible = false;
+  double _compactCinemaSwipeDistance = 0;
 
   // Linear drag scrub over the video
   bool _isLinearDragging = false;
@@ -2336,8 +2337,18 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
           ? Colors.black
           : Theme.of(context).scaffoldBackgroundColor,
       body: GestureDetector(
+        key: const ValueKey('compact-cinema-swipe-surface'),
         behavior: HitTestBehavior.opaque,
         onTap: _showCompactCinemaControls,
+        onVerticalDragStart: (_) => _compactCinemaSwipeDistance = 0,
+        onVerticalDragUpdate: (details) {
+          _compactCinemaSwipeDistance += details.delta.dy;
+        },
+        onVerticalDragEnd: (_) {
+          if (_compactCinemaSwipeDistance > 48) {
+            ref.read(cinemaModeProvider.notifier).state = false;
+          }
+        },
         child: Stack(
           fit: StackFit.expand,
           children: [

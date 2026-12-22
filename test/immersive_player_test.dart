@@ -223,6 +223,23 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('phone cinema exits with a downward swipe', (tester) async {
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    container.read(cinemaModeProvider.notifier).state = true;
+    await _settle(tester);
+
+    final cinemaSurface = find.byKey(
+      const ValueKey('compact-cinema-swipe-surface'),
+    );
+    expect(cinemaSurface, findsOneWidget);
+    await tester.drag(cinemaSurface, const Offset(0, 120));
+    await _settle(tester);
+
+    expect(container.read(cinemaModeProvider), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('cinema fullscreen keeps title and creator on screen', (
     tester,
   ) async {
