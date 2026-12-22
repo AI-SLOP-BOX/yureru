@@ -53,6 +53,8 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
   String? _lyricsViewedFromMediaId;
   double _headerSwipeDistance = 0;
   bool _queueSearchOpen = false;
+  int? _queueReorderPointer;
+  Offset? _queueReorderStart;
 
   void _removeQueueItem(int queueIndex) {
     final removesCurrent = ref.read(queueProvider).index == queueIndex;
@@ -116,17 +118,22 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
 
   Widget _queueReorderHandle({
     required int index,
+    required List<int> displayIndices,
     required bool compact,
     required Color color,
   }) {
     final child = MouseRegion(
       cursor: SystemMouseCursors.grab,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
-        child: AppSvgIcon(
-          'playlist_reorder',
-          size: 7,
-          color: color.withValues(alpha: 0.75),
+      child: SizedBox(
+        key: ValueKey('queue-reorder-handle-$index'),
+        width: 48,
+        height: 48,
+        child: Center(
+          child: AppSvgIcon(
+            'playlist_reorder',
+            size: 14,
+            color: color.withValues(alpha: 0.75),
+          ),
         ),
       ),
     );
@@ -134,19 +141,35 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
       return ReorderableDragStartListener(index: index, child: child);
     }
 
-    var verticalSwipeDistance = 0.0;
-    return GestureDetector(
+    return Listener(
       behavior: HitTestBehavior.opaque,
-      onVerticalDragStart: (_) => verticalSwipeDistance = 0,
-      onVerticalDragUpdate: (details) {
-        verticalSwipeDistance += details.delta.dy;
+      onPointerDown: (event) {
+        _queueReorderPointer = event.pointer;
+        _queueReorderStart = event.position;
       },
-      onVerticalDragEnd: (_) {
-        if (verticalSwipeDistance.abs() < 10) return;
-        final targetIndex = index + (verticalSwipeDistance < 0 ? -1 : 1);
-        ref.read(queueProvider.notifier).move(index, targetIndex);
+      onPointerUp: (event) {
+        if (event.pointer != _queueReorderPointer) return;
+        final start = _queueReorderStart;
+        _queueReorderPointer = null;
+        _queueReorderStart = null;
+        if (start == null) return;
+        final delta = event.position - start;
+        if (delta.dy.abs() < 12 || delta.dy.abs() <= delta.dx.abs()) return;
+        final targetDisplayIndex = index + (delta.dy < 0 ? -1 : 1);
+        if (targetDisplayIndex < 0 ||
+            targetDisplayIndex >= displayIndices.length) {
+          return;
+        }
+        ref
+            .read(queueProvider.notifier)
+            .move(displayIndices[index], displayIndices[targetDisplayIndex]);
       },
-      child: SizedBox(width: 36, height: 44, child: Center(child: child)),
+      onPointerCancel: (event) {
+        if (event.pointer != _queueReorderPointer) return;
+        _queueReorderPointer = null;
+        _queueReorderStart = null;
+      },
+      child: child,
     );
   }
 
@@ -762,6 +785,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                     const SizedBox(width: 2),
                                     _queueReorderHandle(
                                       index: i,
+                                      displayIndices: displayIndices,
                                       compact:
                                           compactQueue ||
                                           defaultTargetPlatform ==
