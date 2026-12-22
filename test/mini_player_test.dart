@@ -14,6 +14,13 @@ import 'package:yureru/presentation/widgets/mini_player.dart';
 class _StreamingEngine extends FakePlaybackEngine {
   final _updates = StreamController<PlaybackSnapshot>.broadcast(sync: true);
 
+  _StreamingEngine() {
+    snap = const PlaybackSnapshot(
+      duration: Duration(seconds: 100),
+      initialized: false,
+    );
+  }
+
   @override
   Stream<PlaybackSnapshot> get snapshots => _updates.stream;
 
@@ -54,7 +61,9 @@ void main() {
       tester.element(find.byType(MiniPlayer)),
     );
     final media = MediaItem(title: 'Track', localPath: '/track.mp4');
-    await container.read(libraryProvider.notifier).addMedia([media]);
+    await (container.read(repositoryProvider) as InMemoryLibraryRepository)
+        .saveMedia([media]);
+    await container.read(libraryProvider.notifier).load();
     container.read(queueProvider.notifier).start([media.id], shuffle: false);
     await tester.pump();
     expect(find.byIcon(Icons.pause_rounded), findsOneWidget);

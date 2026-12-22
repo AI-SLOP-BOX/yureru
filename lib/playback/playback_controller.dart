@@ -128,8 +128,10 @@ class PlaybackController {
     if (_loadedViewSyncEnabled) {
       return viewPositionMs + _loadedVideoSyncPositionMs;
     }
-    if (_loadedViewMode != PlayerViewMode.image) return viewPositionMs;
-    return viewPositionMs + _loadedTimelineOffsetMs;
+    // PlaybackEngine already removes the artwork source trim offset from its
+    // visible position. Persist the shared timeline time so it is not applied
+    // twice when resuming or switching back to video.
+    return viewPositionMs;
   }
 
   int _viewAnchorMs(MediaItem media, PlayerViewMode mode) {
@@ -297,12 +299,10 @@ class PlaybackController {
       } else if (ref.read(playerViewModeProvider) == PlayerViewMode.image) {
         timelineOffset = Duration(milliseconds: m.artworkAudioOffsetMs);
         start = Duration(
-          milliseconds:
-              (start.inMilliseconds - m.artworkAudioOffsetMs).clamp(
-                0,
-                1 << 62,
-              ) +
-              m.artworkAudioOffsetMs,
+          milliseconds: (start.inMilliseconds + m.artworkAudioOffsetMs).clamp(
+            0,
+            1 << 62,
+          ),
         );
         final sourceDurationMs = sourceMedia.durationMs;
         if (sourceDurationMs != null &&
@@ -460,10 +460,7 @@ class PlaybackController {
     final targetMode = ref.read(playerViewModeProvider);
     final videoTimelineMs = _loadedViewSyncEnabled
         ? _loadedVideoSyncPositionMs + snapshot.position.inMilliseconds
-        : snapshot.position.inMilliseconds +
-              (_loadedViewMode == PlayerViewMode.image
-                  ? _loadedTimelineOffsetMs
-                  : 0);
+        : snapshot.position.inMilliseconds;
     final targetTimelineOffset = _viewAnchorMs(media, targetMode);
     final targetTrimEnd = targetMode == PlayerViewMode.image
         ? media.artworkAudioEndMs
@@ -474,11 +471,10 @@ class PlaybackController {
     final targetStartMs = media.viewSyncEnabled
         ? targetTimelineOffset + targetElapsedMs
         : (targetMode == PlayerViewMode.image
-                  ? (videoTimelineMs - media.artworkAudioOffsetMs).clamp(
-                          0,
-                          1 << 62,
-                        ) +
-                        media.artworkAudioOffsetMs
+                  ? (videoTimelineMs + media.artworkAudioOffsetMs).clamp(
+                      0,
+                      1 << 62,
+                    )
                   : videoTimelineMs)
               .clamp(0, 1 << 62);
     final targetStart = Duration(milliseconds: targetStartMs);
@@ -702,12 +698,10 @@ class PlaybackController {
       } else if (ref.read(playerViewModeProvider) == PlayerViewMode.image) {
         timelineOffset = Duration(milliseconds: m.artworkAudioOffsetMs);
         start = Duration(
-          milliseconds:
-              (start.inMilliseconds - m.artworkAudioOffsetMs).clamp(
-                0,
-                1 << 62,
-              ) +
-              m.artworkAudioOffsetMs,
+          milliseconds: (start.inMilliseconds + m.artworkAudioOffsetMs).clamp(
+            0,
+            1 << 62,
+          ),
         );
       }
       await ref.read(audioSettingsProvider.notifier).ready;

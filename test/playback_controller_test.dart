@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yureru/app_state.dart';
 import 'package:yureru/data/store.dart';
+import 'package:yureru/data/session.dart';
 import 'package:yureru/domain/models.dart';
 import 'package:yureru/playback/fake_engine.dart';
 import 'package:yureru/playback/playback_controller.dart';
@@ -54,6 +55,97 @@ void main() {
     await ctl.seekTo(const Duration(seconds: 10));
     expect(fake.seeks, [const Duration(seconds: 10)]);
   });
+
+  test(
+    'artwork audio trim preserves the same timeline when switching views',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = FakePlaybackEngine();
+      final c = makeContainer(fake);
+      addTearDown(c.dispose);
+      final repo = c.read(repositoryProvider) as InMemoryLibraryRepository;
+      final media = MediaItem(
+        title: 'Synced artwork audio',
+        localPath: '/tmp/video.mp4',
+        durationMs: 120000,
+        artworkAudioPath: '/tmp/audio.mp3',
+        artworkAudioOffsetMs: 6000,
+        artworkAudioEndMs: 120000,
+      );
+      await repo.saveMedia([media]);
+      await c.read(libraryProvider.notifier).load();
+      c.read(queueProvider.notifier).start([media.id], shuffle: false);
+      final mode = c.read(playerViewModeProvider.notifier);
+      mode.setEffective(PlayerViewMode.media);
+      final ctl = c.read(playbackControllerProvider);
+      await ctl.openCurrent(usePreferredViewMode: false);
+      expect(fake.loaded?.uri, '/tmp/video.mp4');
+
+      fake.snap = const PlaybackSnapshot(
+        position: Duration(seconds: 30),
+        duration: Duration(seconds: 120),
+        isPlaying: true,
+        initialized: true,
+      );
+      mode.setEffective(PlayerViewMode.image);
+      await ctl.syncCurrentViewSource();
+
+      expect(fake.loaded?.uri, '/tmp/audio.mp3');
+      expect(fake.loaded?.start, const Duration(seconds: 36));
+      expect(fake.loaded?.timelineOffset, const Duration(seconds: 6));
+
+      fake.snap = const PlaybackSnapshot(
+        position: Duration(seconds: 30),
+        duration: Duration(seconds: 114),
+        isPlaying: true,
+        initialized: true,
+      );
+      ctl.saveCurrentPosition();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(
+        (await c.read(sessionStoreProvider).loadPositions())[media.id],
+        30000,
+      );
+    },
+  );
+
+  test(
+    'restore applies artwork audio offset once to the saved timeline',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({
+        'preferred_player_view_mode': 'image',
+        'yureru.session.queue.v1': jsonEncode({
+          'queue': ['art'],
+          'index': 0,
+          'shuffle': false,
+          'speed': 1.0,
+          'original': ['art'],
+          'repeat': 'all',
+        }),
+        'yureru.session.positions.v1': jsonEncode({'art': 30000}),
+      });
+      final fake = FakePlaybackEngine();
+      final c = makeContainer(fake);
+      addTearDown(c.dispose);
+      final repo = c.read(repositoryProvider) as InMemoryLibraryRepository;
+      await repo.saveMedia([
+        MediaItem(
+          id: 'art',
+          title: 'Artwork audio',
+          localPath: '/tmp/video.mp4',
+          durationMs: 120000,
+          artworkAudioPath: '/tmp/audio.mp3',
+          artworkAudioOffsetMs: 6000,
+        ),
+      ]);
+      await c.read(libraryProvider.notifier).load();
+      await c.read(playbackControllerProvider).restoreSession();
+      expect(fake.loaded?.uri, '/tmp/audio.mp3');
+      expect(fake.loaded?.start, const Duration(seconds: 36));
+      expect(fake.loaded?.timelineOffset, const Duration(seconds: 6));
+    },
+  );
 
   test('ended -> next advances queue and loads next item', () async {
     final fake = FakePlaybackEngine();
