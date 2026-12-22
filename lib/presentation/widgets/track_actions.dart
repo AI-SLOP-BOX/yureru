@@ -17,12 +17,13 @@ List<PopupMenuEntry<String>> trackActionItems(
   int? queueIndex,
   int? queueLength,
 }) => [
-  _item(
-    ref,
-    'play_next',
-    ref.tr('add_next'),
-    const AppSvgIcon('play_next', size: 20),
-  ),
+  if (queueIndex == null)
+    _item(
+      ref,
+      'play_next',
+      ref.tr('add_next'),
+      const AppSvgIcon('play_next', size: 20),
+    ),
   _item(
     ref,
     'add_playlist',

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yureru/app_state.dart';
@@ -74,6 +75,98 @@ void main() {
 
     expect(queue.state.queue, ['second', 'first', 'third']);
     expect(queue.state.currentId, 'first');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone queue thumbnail long press starts a Space drag', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() {
+      tester.view.reset();
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    final media = [
+      MediaItem(id: 'first', title: '最初', localPath: '/tmp/first.mp4'),
+    ];
+    final repository = InMemoryLibraryRepository();
+    final queue = _QueueTestNotifier(['first']);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeLanguageCodeProvider.overrideWithValue('ja'),
+          repositoryProvider.overrideWithValue(repository),
+          libraryProvider.overrideWith(
+            (_) => _QueueTestLibrary(repository, media),
+          ),
+          queueProvider.overrideWith((_) => queue),
+          queueLyricsPreferenceProvider.overrideWith(
+            (_) => QueueLyricsPreference.queue,
+          ),
+          engineProvider.overrideWithValue(FakePlaybackEngine()),
+        ],
+        child: MaterialApp(
+          theme: yureruTheme(),
+          home: const Scaffold(
+            body: QueuePanel(width: 390, opaqueSurface: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final thumbnail = find.byKey(const ValueKey('queue-thumbnail-drag-0'));
+    expect(thumbnail, findsOneWidget);
+    expect(
+      tester.widget<Draggable<List<String>>>(thumbnail),
+      isA<LongPressDraggable<List<String>>>(),
+    );
+  });
+
+  testWidgets('queue title menu omits play-next for an existing queue item', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final media = [
+      MediaItem(id: 'first', title: '最初', localPath: '/tmp/first.mp4'),
+    ];
+    final repository = InMemoryLibraryRepository();
+    final queue = _QueueTestNotifier(['first']);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeLanguageCodeProvider.overrideWithValue('ja'),
+          repositoryProvider.overrideWithValue(repository),
+          libraryProvider.overrideWith(
+            (_) => _QueueTestLibrary(repository, media),
+          ),
+          queueProvider.overrideWith((_) => queue),
+          queueLyricsPreferenceProvider.overrideWith(
+            (_) => QueueLyricsPreference.queue,
+          ),
+          engineProvider.overrideWithValue(FakePlaybackEngine()),
+        ],
+        child: MaterialApp(
+          theme: yureruTheme(),
+          home: const Scaffold(
+            body: QueuePanel(width: 390, opaqueSurface: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.longPress(find.text('最初'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('次に再生'), findsNothing);
+    expect(find.text('再生リストに追加'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

@@ -564,6 +564,88 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                             Theme.of(context).brightness == Brightness.dark;
                         final textPrimary = themeTextPrimary(context);
                         final textSub = themeTextSub(context);
+                        final thumbnail = Container(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(6),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.3),
+                                blurRadius: 4,
+                                offset: const Offset(0, 1),
+                              ),
+                            ],
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ThumbImage(
+                            seed: id,
+                            mediaId: m?.id,
+                            localPath: m?.localPath,
+                            imageContext: MediaImageContext.home,
+                            size: 40,
+                            radius: 6,
+                          ),
+                        );
+                        final thumbnailFeedback = Material(
+                          color: themeCard(context),
+                          borderRadius: BorderRadius.circular(8),
+                          elevation: 8,
+                          child: Padding(
+                            padding: const EdgeInsets.all(7),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: thumbnail,
+                                ),
+                                if (m != null) ...[
+                                  const SizedBox(width: 8),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 220,
+                                    ),
+                                    child: Text(
+                                      displayTitle(m.title),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        );
+                        final isTouchPlatform =
+                            defaultTargetPlatform == TargetPlatform.android ||
+                            defaultTargetPlatform == TargetPlatform.iOS;
+                        final draggableThumbnail = m == null
+                            ? thumbnail
+                            : isTouchPlatform
+                            ? LongPressDraggable<List<String>>(
+                                key: ValueKey(
+                                  'queue-thumbnail-drag-$queueIndex',
+                                ),
+                                data: [m.id],
+                                feedback: thumbnailFeedback,
+                                childWhenDragging: Opacity(
+                                  opacity: 0.35,
+                                  child: thumbnail,
+                                ),
+                                child: thumbnail,
+                              )
+                            : Draggable<List<String>>(
+                                key: ValueKey(
+                                  'queue-thumbnail-drag-$queueIndex',
+                                ),
+                                data: [m.id],
+                                feedback: thumbnailFeedback,
+                                childWhenDragging: Opacity(
+                                  opacity: 0.35,
+                                  child: thumbnail,
+                                ),
+                                child: thumbnail,
+                              );
                         return Dismissible(
                           key: ValueKey('queue-dismiss-$id-$duplicateOrdinal'),
                           direction: m == null
@@ -672,29 +754,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                             ),
                                     ),
                                     const SizedBox(width: 8),
-                                    Container(
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(6),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(
-                                              alpha: 0.3,
-                                            ),
-                                            blurRadius: 4,
-                                            offset: const Offset(0, 1),
-                                          ),
-                                        ],
-                                      ),
-                                      clipBehavior: Clip.antiAlias,
-                                      child: ThumbImage(
-                                        seed: id,
-                                        mediaId: m?.id,
-                                        localPath: m?.localPath,
-                                        imageContext: MediaImageContext.home,
-                                        size: 40,
-                                        radius: 6,
-                                      ),
-                                    ),
+                                    draggableThumbnail,
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: TrackContextMenuRegion(
