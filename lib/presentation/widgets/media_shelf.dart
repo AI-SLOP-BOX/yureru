@@ -202,6 +202,43 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
           );
   }
 
+  Widget _draggableThumbnail(MediaItem media, bool pointerHovering) {
+    final thumbnail = ThumbImage(
+      seed: media.id,
+      mediaId: media.id,
+      localPath: media.localPath,
+      imageContext: MediaImageContext.home,
+      radius: 10,
+      expand: true,
+    );
+    final feedback = Material(
+      color: themeCard(context),
+      borderRadius: BorderRadius.circular(10),
+      elevation: 8,
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(width: 196, height: 110, child: thumbnail),
+    );
+    final isDesktop = switch (defaultTargetPlatform) {
+      TargetPlatform.macOS ||
+      TargetPlatform.windows ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
+    return isDesktop || pointerHovering
+        ? Draggable<List<String>>(
+            key: ValueKey('home-thumbnail-drag-${media.id}'),
+            data: [media.id],
+            feedback: feedback,
+            child: thumbnail,
+          )
+        : LongPressDraggable<List<String>>(
+            key: ValueKey('home-thumbnail-drag-${media.id}'),
+            data: [media.id],
+            feedback: feedback,
+            child: thumbnail,
+          );
+  }
+
   @override
   Widget build(BuildContext context) {
     final m = widget.media;
@@ -275,57 +312,54 @@ class _MediaShelfCardState extends ConsumerState<_MediaShelfCard> {
                             ),
                           ),
                         ),
-                      ThumbImage(
-                        seed: m.id,
-                        mediaId: m.id,
-                        localPath: m.localPath,
-                        imageContext: MediaImageContext.home,
-                        radius: 10,
-                        expand: true,
-                      ),
+                      _draggableThumbnail(m, _hover),
                       // Hover Play Vignette
-                      AnimatedOpacity(
-                        duration: const Duration(milliseconds: 180),
-                        opacity: _hover ? 0.35 : 0.0,
-                        child: Container(color: Colors.black),
+                      IgnorePointer(
+                        child: AnimatedOpacity(
+                          duration: const Duration(milliseconds: 180),
+                          opacity: _hover ? 0.35 : 0.0,
+                          child: Container(color: Colors.black),
+                        ),
                       ),
                       // Touch users need a visible cue without hovering.
-                      Align(
-                        alignment: compact
-                            ? Alignment.bottomRight
-                            : Alignment.center,
-                        child: Padding(
-                          padding: compact
-                              ? const EdgeInsets.all(6)
-                              : EdgeInsets.zero,
-                          child: AnimatedScale(
-                            duration: const Duration(milliseconds: 200),
-                            scale: showPlay ? 1.0 : 0.5,
-                            curve: Curves.easeOutBack,
-                            child: AnimatedOpacity(
-                              duration: const Duration(milliseconds: 180),
-                              opacity: showPlay ? 1.0 : 0.0,
-                              child: Container(
-                                width: compact ? 26 : 34,
-                                height: compact ? 26 : 34,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: Colors.white,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.4,
+                      IgnorePointer(
+                        child: Align(
+                          alignment: compact
+                              ? Alignment.bottomRight
+                              : Alignment.center,
+                          child: Padding(
+                            padding: compact
+                                ? const EdgeInsets.all(6)
+                                : EdgeInsets.zero,
+                            child: AnimatedScale(
+                              duration: const Duration(milliseconds: 200),
+                              scale: showPlay ? 1.0 : 0.5,
+                              curve: Curves.easeOutBack,
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 180),
+                                opacity: showPlay ? 1.0 : 0.0,
+                                child: Container(
+                                  width: compact ? 26 : 34,
+                                  height: compact ? 26 : 34,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: Colors.white,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.4,
+                                        ),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 2),
                                       ),
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 2),
+                                    ],
+                                  ),
+                                  child: Center(
+                                    child: AppSvgIcon(
+                                      'play',
+                                      size: compact ? 18 : 22,
+                                      color: Colors.black87,
                                     ),
-                                  ],
-                                ),
-                                child: Center(
-                                  child: AppSvgIcon(
-                                    'play',
-                                    size: compact ? 18 : 22,
-                                    color: Colors.black87,
                                   ),
                                 ),
                               ),

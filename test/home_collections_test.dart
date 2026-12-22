@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -218,4 +219,27 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('desktop library thumbnail is a drag source', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpHome(tester, const Size(1200, 900), favorites());
+
+    final thumbnail = find.byKey(const ValueKey('home-thumbnail-drag-0')).first;
+    expect(find.byKey(const ValueKey('home-thumbnail-drag-0')), findsWidgets);
+    expect(tester.widget<Draggable<List<String>>>(thumbnail).data, ['0']);
+  });
+
+  testWidgets('phone library thumbnail uses long-press drag', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpHome(tester, const Size(390, 844), favorites());
+
+    final thumbnail = find.byKey(const ValueKey('home-thumbnail-drag-0')).first;
+    expect(find.byKey(const ValueKey('home-thumbnail-drag-0')), findsWidgets);
+    expect(
+      tester.widget<Draggable<List<String>>>(thumbnail),
+      isA<LongPressDraggable<List<String>>>(),
+    );
+  });
 }
