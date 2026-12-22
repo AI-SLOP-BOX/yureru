@@ -241,6 +241,61 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('half queue sheet swipe up expands to full stage', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() {
+      tester.view.reset();
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    final media = [
+      MediaItem(id: 'first', title: '最初', localPath: '/tmp/first.mp4'),
+    ];
+    final repository = InMemoryLibraryRepository();
+    final queue = _QueueTestNotifier(['first']);
+    var expanded = false;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeLanguageCodeProvider.overrideWithValue('ja'),
+          repositoryProvider.overrideWithValue(repository),
+          libraryProvider.overrideWith(
+            (_) => _QueueTestLibrary(repository, media),
+          ),
+          queueProvider.overrideWith((_) => queue),
+          queueLyricsPreferenceProvider.overrideWith(
+            (_) => QueueLyricsPreference.queue,
+          ),
+          engineProvider.overrideWithValue(FakePlaybackEngine()),
+        ],
+        child: MaterialApp(
+          theme: yureruTheme(),
+          home: Scaffold(
+            body: QueuePanel(
+              width: 390,
+              opaqueSurface: true,
+              onToggleExpanded: () => expanded = !expanded,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.drag(
+      find.byKey(const ValueKey('queue-sheet-stage-handle')),
+      const Offset(0, -72),
+    );
+    await tester.pump();
+
+    expect(expanded, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('expanded queue sheet swipe down returns to half stage', (
     tester,
   ) async {

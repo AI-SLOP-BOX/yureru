@@ -28,6 +28,7 @@ class VideoScrubPreviewController extends ChangeNotifier {
   int _seekRequestGeneration = 0;
   bool _frameReady = false;
   bool _nativePrepared = false;
+  bool _hideAfterLatestNativeFrame = false;
   Uint8List? _nativeFrame;
   Duration? _nativeFramePosition;
   Duration? _nativePreparedAt;
@@ -181,7 +182,9 @@ class VideoScrubPreviewController extends ChangeNotifier {
         _nativePrepared = false;
         _source = source;
       }
-      _scheduleSeek(_position, immediate: true);
+      // Wait for the slider's first changed value. Decoding the starting point
+      // here makes Android spend its only retriever worker on a frame the user
+      // is already dragging away from.
       return;
     }
     await prepare(source, position: position);
@@ -200,6 +203,12 @@ class VideoScrubPreviewController extends ChangeNotifier {
 
   void finish() {
     if (!_active) return;
+    if (_usesAndroidFramePreview && _usesNativeFramePreview) {
+      _hideTimer?.cancel();
+      _hideAfterLatestNativeFrame = true;
+      _scheduleSeek(_position, immediate: true);
+      return;
+    }
     _scheduleSeek(_position, immediate: true);
     _hideTimer?.cancel();
     // The real player has already received the committed seek before finish
@@ -224,7 +233,7 @@ class VideoScrubPreviewController extends ChangeNotifier {
       _seekTimer = Timer(
         immediate
             ? Duration.zero
-            : Duration(milliseconds: Platform.isAndroid ? 45 : 150),
+            : Duration(milliseconds: _usesAndroidFramePreview ? 45 : 150),
         () {
           _seekTimer = null;
           final target = _nativePendingPosition;
@@ -276,8 +285,18 @@ class VideoScrubPreviewController extends ChangeNotifier {
       _seeking = false;
       final pending = _nativePendingPosition;
       _nativePendingPosition = null;
-      if (_active && pending != null && pending != position) {
+      if (_active &&
+          pending != null &&
+          (pending != position ||
+              requestGeneration != _seekRequestGeneration)) {
         unawaited(_requestNativeFrame(pending));
+      } else if (_active && _hideAfterLatestNativeFrame) {
+        _hideAfterLatestNativeFrame = false;
+        _hideTimer?.cancel();
+        _hideTimer = Timer(const Duration(milliseconds: 180), () {
+          _active = false;
+          notifyListeners();
+        });
       }
     }
   }

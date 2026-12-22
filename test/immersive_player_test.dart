@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -210,6 +211,8 @@ void main() {
   testWidgets('phone player expands to cinema with an upward swipe', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final (container, _) = await pumpPlayer(tester, const Size(390, 844));
     container.read(viewingPlayerProvider.notifier).state = true;
     await _settle(tester);
@@ -224,6 +227,8 @@ void main() {
   });
 
   testWidgets('phone cinema exits with a downward swipe', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final (container, _) = await pumpPlayer(tester, const Size(390, 844));
     container.read(viewingPlayerProvider.notifier).state = true;
     container.read(cinemaModeProvider.notifier).state = true;
@@ -243,6 +248,8 @@ void main() {
   testWidgets('swiping down from the top edge exits phone cinema', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final (container, _) = await pumpPlayer(tester, const Size(390, 844));
     container.read(viewingPlayerProvider.notifier).state = true;
     container.read(cinemaModeProvider.notifier).state = true;
@@ -260,6 +267,8 @@ void main() {
   testWidgets('swiping upward from the bottom edge expands phone player', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final (container, _) = await pumpPlayer(tester, const Size(390, 844));
     container.read(viewingPlayerProvider.notifier).state = true;
     await _settle(tester);
