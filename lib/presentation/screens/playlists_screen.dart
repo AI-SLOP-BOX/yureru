@@ -215,21 +215,25 @@ class PlaylistsScreen extends ConsumerWidget {
                   Tooltip(
                     message: ref.tr('drag_to_reorder'),
                     child: SizedBox(
-                      width: 40,
-                      height: 48,
-                      child: touchPlatform
-                          ? ReorderableDelayedDragStartListener(
-                              index: i,
-                              child: const Center(
-                                child: AppSvgIcon('playlist_reorder', size: 14),
+                      width: touchPlatform ? 40 : 32,
+                      height: touchPlatform ? 48 : 40,
+                      child: Center(
+                        child: touchPlatform
+                            ? ReorderableDelayedDragStartListener(
+                                index: i,
+                                child: const AppSvgIcon(
+                                  'playlist_reorder',
+                                  size: 10,
+                                ),
+                              )
+                            : ReorderableDragStartListener(
+                                index: i,
+                                child: const AppSvgIcon(
+                                  'playlist_reorder',
+                                  size: 10,
+                                ),
                               ),
-                            )
-                          : ReorderableDragStartListener(
-                              index: i,
-                              child: const Center(
-                                child: AppSvgIcon('playlist_reorder', size: 14),
-                              ),
-                            ),
+                      ),
                     ),
                   ),
               ],
