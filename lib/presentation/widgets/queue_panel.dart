@@ -384,7 +384,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                       if (compactQueue)
                         Expanded(
                           child: Container(
-                            key: const ValueKey('queue-tabs-search-boundary'),
+                            key: const ValueKey('queue-tabs-boundary'),
                             padding: const EdgeInsets.symmetric(horizontal: 8),
                             decoration: BoxDecoration(
                               color: themeCard(context).withValues(alpha: 0.58),
@@ -425,35 +425,48 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                                           child: lyricsTabs,
                                         ),
                                 ),
-                                if (!editingLyrics)
-                                  IconButton(
-                                    key: const ValueKey('queue-search-button'),
-                                    tooltip: ref.tr(
-                                      _queueSearchOpen
-                                          ? 'close'
-                                          : 'search_queue',
-                                    ),
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: () {
-                                      setState(() {
-                                        _queueSearchOpen = !_queueSearchOpen;
-                                        if (!_queueSearchOpen) {
-                                          _queueSearchController.clear();
-                                        }
-                                      });
-                                    },
-                                    icon: Icon(
-                                      _queueSearchOpen
-                                          ? Icons.close_rounded
-                                          : Icons.search_rounded,
-                                    ),
-                                  ),
                               ],
                             ),
                           ),
                         )
                       else
                         lyricsTabs,
+                      if (compactQueue && !editingLyrics) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          key: const ValueKey('queue-search-boundary'),
+                          decoration: BoxDecoration(
+                            color: themeCard(context).withValues(alpha: 0.58),
+                            border: Border.all(
+                              color: themeTextSub(
+                                context,
+                              ).withValues(alpha: 0.38),
+                              width: 1.2,
+                            ),
+                            shape: BoxShape.circle,
+                          ),
+                          child: IconButton(
+                            key: const ValueKey('queue-search-button'),
+                            tooltip: ref.tr(
+                              _queueSearchOpen ? 'close' : 'search_queue',
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              setState(() {
+                                _queueSearchOpen = !_queueSearchOpen;
+                                if (!_queueSearchOpen) {
+                                  _queueSearchController.clear();
+                                }
+                              });
+                            },
+                            icon: Icon(
+                              _queueSearchOpen
+                                  ? Icons.close_rounded
+                                  : Icons.search_rounded,
+                            ),
+                          ),
+                        ),
+                      ],
                       if (widget.onClose != null) ...[
                         const Spacer(),
                         IconButton(

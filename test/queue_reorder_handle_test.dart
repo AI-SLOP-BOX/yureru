@@ -77,11 +77,19 @@ void main() {
       findsOneWidget,
     );
     final queueTabsBoundary = tester.widget<Container>(
-      find.byKey(const ValueKey('queue-tabs-search-boundary')),
+      find.byKey(const ValueKey('queue-tabs-boundary')),
     );
     final boundaryDecoration = queueTabsBoundary.decoration! as BoxDecoration;
     expect(boundaryDecoration.color, isNotNull);
     expect(boundaryDecoration.border!.top.width, greaterThan(1));
+    expect(find.byKey(const ValueKey('queue-search-boundary')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('queue-tabs-boundary')),
+        matching: find.byKey(const ValueKey('queue-search-button')),
+      ),
+      findsNothing,
+    );
     final gesture = await tester.startGesture(
       tester.getCenter(secondHandle),
       kind: PointerDeviceKind.touch,
