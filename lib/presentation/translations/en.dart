@@ -208,6 +208,8 @@ const Map<String, String> enBase = {
   'video_lyrics_size': 'Text size',
   'video_lyrics_color': 'Text color',
   'video_lyrics_frame': 'Text frame',
+  'video_hold_speed': 'Playback speed while holding the video',
+  'video_hold_speed_desc': 'Play at this speed only while the video is held',
   'video_lyrics_pos_topLeft': 'Top left',
   'video_lyrics_pos_topCenter': 'Top center',
   'video_lyrics_pos_topRight': 'Top right',

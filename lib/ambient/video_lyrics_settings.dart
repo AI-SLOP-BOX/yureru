@@ -27,6 +27,7 @@ class VideoLyricsSettings {
     this.fontFamily = 'system',
     this.color = 0xFFFFFFFF,
     this.frame = VideoLyricsFrame.outline,
+    this.pressAndHoldSpeed = 2.0,
   });
 
   final bool enabled;
@@ -39,6 +40,7 @@ class VideoLyricsSettings {
   final String fontFamily;
   final int color;
   final VideoLyricsFrame frame;
+  final double pressAndHoldSpeed;
 
   VideoLyricsSettings copyWith({
     bool? enabled,
@@ -49,6 +51,7 @@ class VideoLyricsSettings {
     String? fontFamily,
     int? color,
     VideoLyricsFrame? frame,
+    double? pressAndHoldSpeed,
   }) => VideoLyricsSettings(
     enabled: enabled ?? this.enabled,
     position: position ?? this.position,
@@ -58,6 +61,9 @@ class VideoLyricsSettings {
     fontFamily: fontFamily ?? this.fontFamily,
     color: color ?? this.color,
     frame: frame ?? this.frame,
+    pressAndHoldSpeed: (pressAndHoldSpeed ?? this.pressAndHoldSpeed)
+        .clamp(1.25, 4.0)
+        .toDouble(),
   );
 
   Map<String, Object> toJson() => {
@@ -69,6 +75,7 @@ class VideoLyricsSettings {
     'fontFamily': fontFamily,
     'color': color,
     'frame': frame.name,
+    'pressAndHoldSpeed': pressAndHoldSpeed,
   };
 
   factory VideoLyricsSettings.fromJson(Map<String, dynamic> json) {
@@ -103,6 +110,9 @@ class VideoLyricsSettings {
         json['frame'],
         VideoLyricsFrame.outline,
       ),
+      pressAndHoldSpeed: ((json['pressAndHoldSpeed'] as num?)?.toDouble() ?? 2)
+          .clamp(1.25, 4.0)
+          .toDouble(),
     );
   }
 }

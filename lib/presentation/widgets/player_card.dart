@@ -38,6 +38,7 @@ import 'pip_video_surface.dart';
 import 'video_lyrics_overlay.dart';
 import 'player_controls.dart';
 import 'video_scrub_preview.dart';
+import 'press_and_hold_speed.dart';
 
 /// Playing screen:
 /// - Video and artwork playback surface
@@ -1159,7 +1160,9 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                     // control for that action.
                     _pendingVideoTapTimer?.cancel();
                   },
-                  child: AnimatedSwitcher(
+                  child: PressAndHoldSpeedSurface(
+                    enabled: mode == PlayerViewMode.media,
+                    child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 280),
                     switchInCurve: Curves.easeInOut,
                     switchOutCurve: Curves.easeInOut,
@@ -1433,6 +1436,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                               ),
                             ),
                           ),
+                    ),
                   ),
                 ),
               ),
@@ -2407,13 +2411,15 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
           children: [
             mode == PlayerViewMode.media
                 ? Positioned.fill(
-                    child: _buildCinemaVideoLayer(
-                      media: media,
-                      snap: snap,
-                      engine: engine,
-                      rotateForPhone:
-                          MediaQuery.sizeOf(context).height >
-                          MediaQuery.sizeOf(context).width,
+                    child: PressAndHoldSpeedSurface(
+                      child: _buildCinemaVideoLayer(
+                        media: media,
+                        snap: snap,
+                        engine: engine,
+                        rotateForPhone:
+                            MediaQuery.sizeOf(context).height >
+                            MediaQuery.sizeOf(context).width,
+                      ),
                     ),
                   )
                 : Center(
@@ -3306,7 +3312,11 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                                     behavior:
                                                         HitTestBehavior.opaque,
                                                     onTap: () => ctl.toggle(),
-                                                    child: AnimatedSwitcher(
+                                                    child: PressAndHoldSpeedSurface(
+                                                      enabled:
+                                                          mode ==
+                                                          PlayerViewMode.media,
+                                                      child: AnimatedSwitcher(
                                                       duration: const Duration(
                                                         milliseconds: 240,
                                                       ),
@@ -3385,7 +3395,8 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                                                 media,
                                                                 engine,
                                                                 highRes: true,
-                                                              ),
+                                                      ),
+                                                    ),
                                                       ),
                                                     ),
                                                   ),

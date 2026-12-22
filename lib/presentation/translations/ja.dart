@@ -176,6 +176,8 @@ const Map<String, String> jaBase = {
   'video_lyrics_size': '文字サイズ',
   'video_lyrics_color': '文字色',
   'video_lyrics_frame': '文字の枠',
+  'video_hold_speed': '画面を押し続けた時の再生速度',
+  'video_hold_speed_desc': '動画を押し続けている間だけ、この速度で再生します',
   'video_lyrics_pos_topLeft': '左上',
   'video_lyrics_pos_topCenter': '上中央',
   'video_lyrics_pos_topRight': '右上',

@@ -686,6 +686,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     },
                   ),
                 ),
+                const SizedBox(height: 12),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(ref.tr('video_hold_speed')),
+                  subtitle: Text(ref.tr('video_hold_speed_desc')),
+                  trailing: DropdownButton<double>(
+                    value: videoLyricsSettings.pressAndHoldSpeed,
+                    items: const [1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0]
+                        .map(
+                          (speed) => DropdownMenuItem(
+                            value: speed,
+                            child: Text('$speed×'),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (speed) {
+                      if (speed == null) return;
+                      final notifier = ref.read(
+                        videoLyricsSettingsProvider.notifier,
+                      );
+                      notifier.update(
+                        videoLyricsSettings.copyWith(pressAndHoldSpeed: speed),
+                      );
+                      notifier.persist();
+                    },
+                  ),
+                ),
               ],
             ),
           ),
