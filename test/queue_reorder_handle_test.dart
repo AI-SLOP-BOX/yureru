@@ -62,11 +62,13 @@ void main() {
 
     final secondHandle = find.byKey(const ValueKey('queue-reorder-handle-1'));
     expect(secondHandle, findsOneWidget);
-    expect(tester.getSize(secondHandle), const Size(34, 34));
-    expect(
+    expect(tester.getSize(secondHandle), const Size(44, 44));
+    final queueTabsBoundary = tester.widget<Container>(
       find.byKey(const ValueKey('queue-tabs-search-boundary')),
-      findsOneWidget,
     );
+    final boundaryDecoration = queueTabsBoundary.decoration! as BoxDecoration;
+    expect(boundaryDecoration.color, isNotNull);
+    expect(boundaryDecoration.border!.top.width, greaterThan(1));
     await tester.drag(secondHandle, const Offset(0, -52));
     await tester.pumpAndSettle();
 
@@ -124,6 +126,61 @@ void main() {
     await tester.pump();
 
     expect(expanded, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('expanded queue sheet swipe down returns to half stage', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final media = [
+      MediaItem(id: 'first', title: '最初', localPath: '/tmp/first.mp4'),
+    ];
+    final repository = InMemoryLibraryRepository();
+    final queue = _QueueTestNotifier(['first']);
+    var expanded = true;
+    var closed = false;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeLanguageCodeProvider.overrideWithValue('ja'),
+          repositoryProvider.overrideWithValue(repository),
+          libraryProvider.overrideWith(
+            (_) => _QueueTestLibrary(repository, media),
+          ),
+          queueProvider.overrideWith((_) => queue),
+          queueLyricsPreferenceProvider.overrideWith(
+            (_) => QueueLyricsPreference.queue,
+          ),
+          engineProvider.overrideWithValue(FakePlaybackEngine()),
+        ],
+        child: MaterialApp(
+          theme: yureruTheme(),
+          home: Scaffold(
+            body: QueuePanel(
+              width: 390,
+              opaqueSurface: true,
+              showCompactPreview: true,
+              onToggleExpanded: () => expanded = !expanded,
+              onClose: () => closed = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.drag(
+      find.byKey(const ValueKey('queue-sheet-stage-handle')),
+      const Offset(0, 52),
+    );
+    await tester.pump();
+
+    expect(expanded, isFalse);
+    expect(closed, isFalse);
     expect(tester.takeException(), isNull);
   });
 

@@ -123,12 +123,12 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
       cursor: SystemMouseCursors.grab,
       child: SizedBox(
         key: ValueKey('queue-reorder-handle-$index'),
-        width: compact ? 34 : 48,
-        height: compact ? 34 : 48,
+        width: compact ? 44 : 48,
+        height: compact ? 44 : 48,
         child: Center(
           child: AppSvgIcon(
             'playlist_reorder',
-            size: compact ? 10 : 14,
+            size: compact ? 16 : 14,
             color: color.withValues(alpha: 0.75),
           ),
         ),
@@ -287,7 +287,14 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                       if (_headerSwipeDistance < -16) {
                         widget.onToggleExpanded?.call();
                       } else if (_headerSwipeDistance > 16) {
-                        widget.onClose?.call();
+                        if (widget.showCompactPreview) {
+                          // In the expanded stage, a downward swipe on the
+                          // handle returns to the half-height queue. Closing
+                          // remains the downward gesture from the half stage.
+                          widget.onToggleExpanded?.call();
+                        } else {
+                          widget.onClose?.call();
+                        }
                       }
                     },
                     child: SizedBox(
@@ -377,7 +384,13 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                             key: const ValueKey('queue-tabs-search-boundary'),
                             padding: const EdgeInsets.symmetric(horizontal: 8),
                             decoration: BoxDecoration(
-                              border: Border.all(color: themeBorder(context)),
+                              color: themeCard(context).withValues(alpha: 0.58),
+                              border: Border.all(
+                                color: themeTextSub(
+                                  context,
+                                ).withValues(alpha: 0.38),
+                                width: 1.2,
+                              ),
                               borderRadius: BorderRadius.circular(22),
                             ),
                             child: Row(
