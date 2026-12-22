@@ -30,9 +30,10 @@ class VideoScrubPreviewController extends ChangeNotifier {
 
   VideoPlayerController? get player => _player;
   bool get active => _active;
-  bool get _usesNativeMacPreview => !kIsWeb && Platform.isMacOS;
+  bool get _usesNativeFramePreview =>
+      !kIsWeb && (Platform.isMacOS || Platform.isAndroid);
   bool get frameReady =>
-      _usesNativeMacPreview ? _nativeFrame != null : _frameReady;
+      _usesNativeFramePreview ? _nativeFrame != null : _frameReady;
   Uint8List? get nativeFrame => _nativeFrame;
 
   bool get _isSupported =>
@@ -40,7 +41,7 @@ class VideoScrubPreviewController extends ChangeNotifier {
 
   Future<void> prepare(String source, {Duration? position}) async {
     if (!_isSupported || source.startsWith('http')) return;
-    if (_usesNativeMacPreview) {
+    if (_usesNativeFramePreview) {
       final warmPosition = position ?? Duration.zero;
       if (_source == source &&
           _nativePrepared &&
@@ -154,7 +155,7 @@ class VideoScrubPreviewController extends ChangeNotifier {
     _active = true;
     _position = position;
     _frameReady = false;
-    if (_usesNativeMacPreview &&
+    if (_usesNativeFramePreview &&
         _nativeFramePosition != null &&
         (_nativeFramePosition! - position).abs() > const Duration(seconds: 1)) {
       _nativeFrame = null;
@@ -162,7 +163,7 @@ class VideoScrubPreviewController extends ChangeNotifier {
     }
     notifyListeners();
     await prepare(source, position: position);
-    if (_source == source && _usesNativeMacPreview) {
+    if (_source == source && _usesNativeFramePreview) {
       _scheduleSeek(_position, immediate: true);
     } else if (_source == source && _player?.value.isInitialized == true) {
       _scheduleSeek(_position, immediate: true);
@@ -193,13 +194,15 @@ class VideoScrubPreviewController extends ChangeNotifier {
 
   void _scheduleSeek(Duration position, {bool immediate = false}) {
     _seekRequestGeneration++;
-    if (_usesNativeMacPreview) {
+    if (_usesNativeFramePreview) {
       _position = position;
       _nativePendingPosition = position;
       if (!immediate && (_seekTimer?.isActive ?? false)) return;
       _seekTimer?.cancel();
       _seekTimer = Timer(
-        immediate ? Duration.zero : const Duration(milliseconds: 150),
+        immediate
+            ? Duration.zero
+            : Duration(milliseconds: Platform.isAndroid ? 45 : 150),
         () {
           _seekTimer = null;
           final target = _nativePendingPosition;
@@ -220,23 +223,40 @@ class VideoScrubPreviewController extends ChangeNotifier {
   }
 
   Future<void> _requestNativeFrame(Duration position) async {
+    if (_seeking) {
+      _nativePendingPosition = position;
+      return;
+    }
     final source = _source;
     if (!_active || source == null) return;
+    _seeking = true;
+    final requestGeneration = _seekRequestGeneration;
     try {
       final response = await _nativePreviewChannel.invokeMethod<Object?>(
         'frameAt',
         {'path': source, 'positionMs': position.inMilliseconds},
       );
-      if (!_active || source != _source || response is! Map) return;
+      if (!_active ||
+          source != _source ||
+          requestGeneration != _seekRequestGeneration ||
+          response is! Map) {
+        return;
+      }
       final frame = response['image'];
       final framePositionMs = (response['positionMs'] as num?)?.toInt();
       if (frame is! Uint8List || framePositionMs == null) return;
-      if ((_position.inMilliseconds - framePositionMs).abs() > 1200) return;
       _nativeFrame = frame;
       _nativeFramePosition = Duration(milliseconds: framePositionMs);
       notifyListeners();
     } catch (_) {
       // Keep the last frame visible if one target cannot be decoded.
+    } finally {
+      _seeking = false;
+      final pending = _nativePendingPosition;
+      _nativePendingPosition = null;
+      if (_active && pending != null && pending != position) {
+        unawaited(_requestNativeFrame(pending));
+      }
     }
   }
 
@@ -292,12 +312,12 @@ class VideoScrubPreviewSurface extends StatelessWidget {
       final player = preview.player;
       if (!preview.active ||
           !preview.frameReady ||
-          (preview._usesNativeMacPreview
+          (preview._usesNativeFramePreview
               ? preview.nativeFrame == null
               : player == null || !player.value.isInitialized)) {
         return const SizedBox.shrink();
       }
-      if (preview._usesNativeMacPreview) {
+      if (preview._usesNativeFramePreview) {
         return Positioned.fill(
           child: IgnorePointer(
             child: Image.memory(

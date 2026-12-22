@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
     private var audioFocusRequest: Any? = null
     private var audioManager: AudioManager? = null
     private val thumbnailExecutor = Executors.newFixedThreadPool(2)
+    private val scrubPreviewExecutor = Executors.newSingleThreadExecutor()
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         audioFocusChannel?.invokeMethod("focusChanged", change)
     }
@@ -95,6 +96,61 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "yureru/scrub_preview",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "frameAt") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val args = call.arguments as? Map<*, *>
+            val path = args?.get("path") as? String
+            val positionMs = (args?.get("positionMs") as? Number)?.toLong()
+            if (path.isNullOrBlank() || positionMs == null) {
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            scrubPreviewExecutor.execute {
+                val frame = try {
+                    extractScrubPreviewFrame(path, positionMs)
+                } catch (_: Exception) {
+                    null
+                }
+                Handler(Looper.getMainLooper()).post { result.success(frame) }
+            }
+        }
+    }
+
+    private fun extractScrubPreviewFrame(path: String, positionMs: Long): Map<String, Any>? {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(path)
+            val frame = retriever.getFrameAtTime(
+                positionMs.coerceAtLeast(0L) * 1_000L,
+                MediaMetadataRetriever.OPTION_CLOSEST,
+            ) ?: return null
+            val maxWidth = 960
+            val scaled = if (frame.width > maxWidth) {
+                val height = (frame.height.toDouble() * maxWidth / frame.width)
+                    .roundToInt()
+                    .coerceAtLeast(1)
+                Bitmap.createScaledBitmap(frame, maxWidth, height, true).also {
+                    frame.recycle()
+                }
+            } else {
+                frame
+            }
+            val output = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, output)
+            scaled.recycle()
+            return mapOf(
+                "image" to output.toByteArray(),
+                "positionMs" to positionMs.coerceAtLeast(0L),
+            )
+        } finally {
+            retriever.release()
         }
     }
 
