@@ -62,6 +62,7 @@ class _AppShellState extends ConsumerState<AppShell>
   Nav nav = Nav.library;
   String? detailPlaylistId;
   bool spaceOpen = false;
+  bool _compactDrawerOpen = false;
   Nav _detailFrom = Nav.library;
 
   /// Resizable side panels (drag the dividers). Center video flexes.
@@ -1599,6 +1600,10 @@ class _AppShellState extends ConsumerState<AppShell>
             // Keep the navigation drawer available from the left-edge swipe
             // while the player is open too. Cinema mode remains gesture-free.
             drawer: isCinema ? null : drawer,
+            onDrawerChanged: (open) {
+              if (_compactDrawerOpen == open) return;
+              setState(() => _compactDrawerOpen = open);
+            },
             drawerEnableOpenDragGesture: !isCinema,
             drawerEdgeDragWidth: screenWidth < 600 ? 52 : 68,
             body: Column(
@@ -1620,6 +1625,7 @@ class _AppShellState extends ConsumerState<AppShell>
                               !spaceOpen
                           ? _openSpace
                           : null,
+                      sidebarRevealed: _compactDrawerOpen,
                     ),
                   ),
                 Expanded(

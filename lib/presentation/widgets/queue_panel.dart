@@ -525,6 +525,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                       ),
                     )
                   : ReorderableListView.builder(
+                      key: const ValueKey('queue-list'),
                       scrollController: _scrollController,
                       itemExtent: _queueRowExtent,
                       buildDefaultDragHandles: false,

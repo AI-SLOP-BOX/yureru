@@ -70,4 +70,56 @@ void main() {
     expect(queue.state.currentId, 'first');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('phone queue scrolls the current track to the top', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final media = List.generate(
+      12,
+      (index) => MediaItem(
+        id: 'item-$index',
+        title: '曲 $index',
+        localPath: '/tmp/item-$index.mp4',
+      ),
+    );
+    final repository = InMemoryLibraryRepository();
+    final queue = _QueueTestNotifier(media.map((item) => item.id).toList());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeLanguageCodeProvider.overrideWithValue('ja'),
+          repositoryProvider.overrideWithValue(repository),
+          libraryProvider.overrideWith(
+            (_) => _QueueTestLibrary(repository, media),
+          ),
+          queueProvider.overrideWith((_) => queue),
+          queueLyricsPreferenceProvider.overrideWith(
+            (_) => QueueLyricsPreference.queue,
+          ),
+          engineProvider.overrideWithValue(FakePlaybackEngine()),
+        ],
+        child: MaterialApp(
+          theme: yureruTheme(),
+          home: const Scaffold(
+            body: QueuePanel(width: 390, opaqueSurface: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    queue.jumpTo(8);
+    await tester.pump();
+    await tester.pump();
+
+    final listTop = tester.getTopLeft(find.byKey(const ValueKey('queue-list')));
+    final currentRowTop = tester.getTopLeft(
+      find.byKey(const ValueKey('queue-dismiss-item-8-1')),
+    );
+    expect(currentRowTop.dy - listTop.dy, inInclusiveRange(0, 12));
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -287,13 +287,26 @@ class _TopBarState extends ConsumerState<TopBar> {
                           ),
                         );
                       }
+                      if (hasDrawer) {
+                        return YureruMarkButton(
+                          buttonKey: const ValueKey('mobile-drawer-toggle'),
+                          tooltip: ref.tr('menu'),
+                          size: menuMarkSize,
+                          revealed: widget.sidebarRevealed,
+                          onPressed: () {
+                            if (scaffold?.isDrawerOpen == true) {
+                              scaffold?.closeDrawer();
+                            } else {
+                              scaffold?.openDrawer();
+                            }
+                          },
+                        );
+                      }
                       return IconButton(
                         key: widget.onToggleSidebar == null
                             ? null
                             : const ValueKey('desktop-sidebar-toggle'),
-                        tooltip: hasDrawer
-                            ? ref.tr('menu')
-                            : widget.onToggleSidebar != null
+                        tooltip: widget.onToggleSidebar != null
                             ? ref.tr(
                                 widget.sidebarPinned
                                     ? 'unpin_sidebar'
@@ -304,9 +317,7 @@ class _TopBarState extends ConsumerState<TopBar> {
                                   : ref.tr('hide_sidebar')),
                         icon: YureruMark(size: menuMarkSize),
                         onPressed: () {
-                          if (hasDrawer) {
-                            scaffold?.openDrawer();
-                          } else if (widget.onToggleSidebar != null) {
+                          if (widget.onToggleSidebar != null) {
                             widget.onToggleSidebar!();
                           } else {
                             ref.read(sidebarCollapsedProvider.notifier).state =
