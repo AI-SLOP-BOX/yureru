@@ -20,13 +20,12 @@ class AmbientRoomGlowCanvas extends ConsumerWidget {
     // adding a separate blurred layer only creates muddy dark patches around it.
     // This also prevents reusing the notifier's last sampled video frame.
     if (viewMode == PlayerViewMode.image) return const SizedBox.expand();
-    final hasVideoFrameSource =
-        ref.read(engineProvider).videoAspectRatio != null;
-    // Do not turn a jacket or a stale frame from the previous track into the
-    // ambient background when the current item has no video surface.
-    if (!hasVideoFrameSource) {
-      return ColoredBox(color: Theme.of(context).scaffoldBackgroundColor);
-    }
+    // The requested view mode is the source of truth here. On mobile and
+    // during normal-player source changes, the decoder can take a few frames
+    // to publish its aspect ratio even after the rendered video surface is
+    // attached. Gating ambient light on that metadata made the regular player
+    // stay dark while immersive playback appeared to work. Artwork mode is
+    // already excluded above, and an absent frame stays on the themed surface.
     if (frame == null) {
       // Keep the themed surface visible until the current video's first frame
       // is sampled, rather than exposing black or a blurred jacket image.

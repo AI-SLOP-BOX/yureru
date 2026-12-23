@@ -22,6 +22,7 @@ import 'package:yureru/presentation/screens/videos_screen.dart';
 import 'package:yureru/presentation/shell.dart';
 import 'package:yureru/presentation/theme.dart';
 import 'package:yureru/presentation/widgets/player_card.dart';
+import 'package:yureru/presentation/widgets/lyrics_panel.dart';
 import 'package:yureru/presentation/widgets/app_svg_icon.dart';
 import 'package:yureru/presentation/widgets/mini_player.dart';
 import 'package:yureru/presentation/widgets/queue_panel.dart';
@@ -497,7 +498,7 @@ void main() {
     await mouse.removePointer();
   });
 
-  testWidgets('compact player opens next contents and switches to lyrics', (
+  testWidgets('compact player opens next contents and keeps lyrics available', (
     tester,
   ) async {
     await pumpShell(tester, size: const Size(390, 844));
@@ -531,6 +532,49 @@ void main() {
     expect(c.read(queueVisibleProvider), isTrue);
     expect(find.byIcon(Icons.arrow_forward_rounded), findsNothing);
     expect(find.text('次のコンテンツ').hitTestable(), findsOneWidget);
+    expect(find.text('歌詞').hitTestable(), findsOneWidget);
+    final queueTabsBounds = tester.getRect(
+      find.byKey(const ValueKey('queue-tabs-boundary')),
+    );
+    final searchBounds = tester.getRect(
+      find.byKey(const ValueKey('queue-search-boundary')),
+    );
+    expect(
+      (tester.getCenter(find.text('次のコンテンツ')).dy -
+              tester.getCenter(find.text('歌詞')).dy)
+          .abs(),
+      lessThan(2),
+    );
+    expect(find.byKey(const ValueKey('queue-tabs-divider')), findsOneWidget);
+    expect(searchBounds.left, greaterThan(queueTabsBounds.right));
+    expect(searchBounds.width, greaterThan(72));
+    expect(searchBounds.height, closeTo(queueTabsBounds.height, 0.5));
+    expect(
+      (tester.getCenter(find.byKey(const ValueKey('queue-search-icon'))).dy -
+              tester
+                  .getCenter(find.byKey(const ValueKey('queue-search-field')))
+                  .dy)
+          .abs(),
+      closeTo(2, 0.5),
+    );
+    final searchField = tester.widget<TextField>(
+      find.byKey(const ValueKey('queue-search-field')),
+    );
+    expect(searchField.decoration?.hintText, '検索');
+    expect(searchField.decoration?.filled, isFalse);
+    expect(searchField.decoration?.border, InputBorder.none);
+    expect(searchField.decoration?.enabledBorder, InputBorder.none);
+    expect(searchField.decoration?.focusedBorder, InputBorder.none);
+    final closeButton = find.byKey(const ValueKey('close-queue-panel'));
+    if (closeButton.evaluate().isNotEmpty) {
+      expect(searchBounds.right, lessThan(tester.getRect(closeButton).left));
+    }
+    await tester.tap(find.text('歌詞').hitTestable());
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(c.read(lyricsPanelProvider), isTrue);
+    expect(find.byType(LyricsPanel), findsOneWidget);
+    await tester.tap(find.text('次のコンテンツ').hitTestable());
+    await tester.pump(const Duration(milliseconds: 250));
     expect(
       find.byKey(const ValueKey('transport-next-content-button')),
       findsNothing,
@@ -543,9 +587,10 @@ void main() {
     );
     expect(tester.getSize(visual), visualSizeBeforeQueue);
     expect(tester.getTopLeft(visual).dy, visualTopBeforeQueue);
-    await tester.tap(find.byKey(const ValueKey('queue-search-button')));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).last, '別の');
+    await tester.enterText(
+      find.byKey(const ValueKey('queue-search-field')),
+      '別の',
+    );
     await tester.pumpAndSettle();
     expect(find.text('別の動画'), findsOneWidget);
     expect(
@@ -555,11 +600,12 @@ void main() {
       ),
       findsNothing,
     );
-    await tester.tap(find.byKey(const ValueKey('queue-search-button')));
+    await tester.enterText(
+      find.byKey(const ValueKey('queue-search-field')),
+      '',
+    );
     await tester.pumpAndSettle();
-    final queueHandle = find
-        .descendant(of: queuePanel, matching: find.byType(GestureDetector))
-        .first;
+    final queueHandle = find.byKey(const ValueKey('queue-sheet-stage-handle'));
     await tester.drag(queueHandle, const Offset(0, -40));
     await tester.pumpAndSettle();
     final expandedQueueBounds = tester.getRect(queuePanel);
@@ -568,13 +614,8 @@ void main() {
     expect(expandedQueueBounds.bottom, lessThanOrEqualTo(playerBounds.bottom));
     await tester.drag(queueHandle, const Offset(0, 40));
     await tester.pumpAndSettle();
-    expect(c.read(queueVisibleProvider), isFalse);
-
-    await tester.tap(nextContents);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('歌詞'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(c.read(lyricsPanelProvider), isTrue);
+    expect(c.read(queueVisibleProvider), isTrue);
+    expect(find.text('歌詞'), findsOneWidget);
   });
 
   testWidgets('compact player keeps the same frame when switching to artwork', (

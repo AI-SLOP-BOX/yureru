@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -29,6 +30,7 @@ import '../widgets/playback_options.dart';
 import '../widgets/thumb_image.dart';
 import '../widgets/pip_video_surface.dart';
 import '../widgets/picture_in_picture_button.dart';
+import '../widgets/video_scrub_preview.dart';
 
 /// A presentation-only view: switching layouts never loads or pauses a source.
 class ImmersivePlayerScreen extends ConsumerStatefulWidget {
@@ -43,6 +45,8 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
   late final PlaybackEngine _engine;
   final _surfaceKey = GlobalKey();
   final _ambientCaptureKey = GlobalKey();
+  final VideoScrubPreviewController _videoScrubPreview =
+      VideoScrubPreviewController();
   Timer? _idleTimer;
   StreamSubscription<bool>? _playbackSubscription;
   bool _controlsVisible = true;
@@ -53,6 +57,13 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
   bool _showLyrics = true;
   bool _editingLyrics = false;
   String? _lastMediaId;
+  String? _scrubPreviewWarmSource;
+  int? _swipePointer;
+  Offset? _swipeStart;
+  int? _panZoomPointer;
+  double _panZoomDistance = 0;
+  double _scrollSwipeDistance = 0;
+  Timer? _scrollSwipeResetTimer;
 
   @override
   void initState() {
@@ -90,6 +101,7 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
 
   void _reveal() {
     _idleTimer?.cancel();
+    _scrollSwipeResetTimer?.cancel();
     if (!_controlsVisible) setState(() => _controlsVisible = true);
     _idleTimer = Timer(const Duration(seconds: 3), () {
       if (mounted &&
@@ -103,7 +115,11 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
     });
   }
 
-  void _exit() => ref.read(immersiveModeProvider.notifier).state = false;
+  void _exit() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    ref.read(immersiveModeProvider.notifier).state = false;
+  }
 
   void _reportAperture() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -170,6 +186,7 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
   void dispose() {
     _idleTimer?.cancel();
     _playbackSubscription?.cancel();
+    _videoScrubPreview.dispose();
     _engine.setAmbientFrameSource(null);
     super.dispose();
   }
@@ -202,6 +219,24 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
     if (media == null) return const SizedBox.shrink();
     final engine = ref.watch(engineProvider);
     final mode = ref.watch(playerViewModeProvider);
+    if (mode == PlayerViewMode.media &&
+        engine.snapshot.initialized &&
+        _scrubPreviewWarmSource != media.localPath) {
+      _scrubPreviewWarmSource = media.localPath;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            ref.read(queueProvider).currentId != media.id ||
+            ref.read(playerViewModeProvider) != PlayerViewMode.media) {
+          return;
+        }
+        unawaited(
+          _videoScrubPreview.prepare(
+            media.localPath,
+            position: engine.snapshot.position,
+          ),
+        );
+      });
+    }
     final showLyricsButton = !media.lyricsButtonHidden;
     final showLyrics = _showLyrics && showLyricsButton;
     final exitShortcut = ref
@@ -229,17 +264,96 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                 ? SystemMouseCursors.basic
                 : SystemMouseCursors.none,
             child: Listener(
-              onPointerDown: (_) {
+              behavior: HitTestBehavior.opaque,
+              onPointerSignal: (event) {
+                if (event is! PointerScrollEvent ||
+                    event.localPosition.dy >
+                        MediaQuery.sizeOf(context).height * 0.4) {
+                  return;
+                }
+                if (event.scrollDelta.dy <= 0) {
+                  _scrollSwipeDistance = 0;
+                  _scrollSwipeResetTimer?.cancel();
+                  return;
+                }
+                _scrollSwipeDistance += event.scrollDelta.dy;
+                _scrollSwipeResetTimer?.cancel();
+                _scrollSwipeResetTimer = Timer(
+                  const Duration(milliseconds: 280),
+                  () => _scrollSwipeDistance = 0,
+                );
+                if (_scrollSwipeDistance > 64) {
+                  _scrollSwipeDistance = 0;
+                  _scrollSwipeResetTimer?.cancel();
+                  _exit();
+                }
+              },
+              onPointerPanZoomStart: (event) {
+                if (event.localPosition.dy >
+                    MediaQuery.sizeOf(context).height * 0.5) {
+                  _panZoomPointer = null;
+                  _panZoomDistance = 0;
+                  return;
+                }
+                _panZoomPointer = event.pointer;
+                _panZoomDistance = 0;
+              },
+              onPointerPanZoomUpdate: (event) {
+                if (event.pointer != _panZoomPointer) return;
+                _panZoomDistance += event.localPanDelta.dy;
+                if (_panZoomDistance > 48) {
+                  _panZoomPointer = null;
+                  _exit();
+                }
+              },
+              onPointerPanZoomEnd: (event) {
+                if (event.pointer != _panZoomPointer) return;
+                final shouldExit = _panZoomDistance > 40;
+                _panZoomPointer = null;
+                _panZoomDistance = 0;
+                if (shouldExit) _exit();
+              },
+              onPointerDown: (event) {
                 _pressed = true;
                 _reveal();
+                if (event.kind == PointerDeviceKind.touch &&
+                    event.localPosition.dy <=
+                        MediaQuery.sizeOf(context).height * 0.5) {
+                  _swipePointer = event.pointer;
+                  _swipeStart = event.localPosition;
+                }
               },
-              onPointerUp: (_) {
-                _pressed = false;
-                _reveal();
+              onPointerMove: (event) {
+                if (event.pointer != _swipePointer) return;
+                final start = _swipeStart;
+                if (start == null) return;
+                final delta = event.localPosition - start;
+                if (delta.dy > 48 && delta.dy > delta.dx.abs() * 1.15) {
+                  _swipePointer = null;
+                  _swipeStart = null;
+                  _exit();
+                }
               },
-              onPointerCancel: (_) {
+              onPointerUp: (event) {
                 _pressed = false;
+                if (!mounted) return;
                 _reveal();
+                if (event.pointer != _swipePointer) return;
+                final start = _swipeStart;
+                _swipePointer = null;
+                _swipeStart = null;
+                if (start != null && event.localPosition.dy > start.dy + 48) {
+                  _exit();
+                }
+              },
+              onPointerCancel: (event) {
+                _pressed = false;
+                if (!mounted) return;
+                _reveal();
+                if (event.pointer == _swipePointer) {
+                  _swipePointer = null;
+                  _swipeStart = null;
+                }
               },
               child: Stack(
                 fit: StackFit.expand,
@@ -547,7 +661,13 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                         Center(
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 1200),
-                            child: _ImmersiveTransport(engine: engine),
+                            child: _ImmersiveTransport(
+                              engine: engine,
+                              preview: _videoScrubPreview,
+                              previewSource: mode == PlayerViewMode.media
+                                  ? media.localPath
+                                  : null,
+                            ),
                           ),
                         ),
                       ),
@@ -590,9 +710,17 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
                     child: video
                         ? RepaintBoundary(
                             key: _ambientCaptureKey,
-                            child: PipVideoSurface(
-                              engine: engine,
-                              fit: BoxFit.contain,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                PipVideoSurface(
+                                  engine: engine,
+                                  fit: BoxFit.contain,
+                                ),
+                                VideoScrubPreviewSurface(
+                                  preview: _videoScrubPreview,
+                                ),
+                              ],
                             ),
                           )
                         : ThumbImage(
@@ -691,8 +819,14 @@ class _ImmersivePlayerScreenState extends ConsumerState<ImmersivePlayerScreen> {
 }
 
 class _ImmersiveTransport extends ConsumerStatefulWidget {
-  const _ImmersiveTransport({required this.engine});
+  const _ImmersiveTransport({
+    required this.engine,
+    required this.preview,
+    required this.previewSource,
+  });
   final PlaybackEngine engine;
+  final VideoScrubPreviewController preview;
+  final String? previewSource;
 
   @override
   ConsumerState<_ImmersiveTransport> createState() =>
@@ -724,17 +858,39 @@ class _ImmersiveTransportState extends ConsumerState<_ImmersiveTransport> {
                 activeColor: Colors.white,
                 inactiveColor: Colors.white24,
                 onChangeStart: playback.initialized && duration > 0
-                    ? (value) => setState(() => _dragPositionMs = value)
+                    ? (value) {
+                        setState(() => _dragPositionMs = value);
+                        final source = widget.previewSource;
+                        if (source != null) {
+                          unawaited(
+                            widget.preview.begin(
+                              source,
+                              Duration(milliseconds: value.round()),
+                            ),
+                          );
+                        }
+                      }
                     : null,
                 onChanged: playback.initialized && duration > 0
-                    ? (value) => setState(() => _dragPositionMs = value)
+                    ? (value) {
+                        setState(() => _dragPositionMs = value);
+                        widget.preview.update(
+                          Duration(milliseconds: value.round()),
+                        );
+                      }
                     : null,
                 onChangeEnd: playback.initialized && duration > 0
                     ? (value) async {
-                        await controller.seekTo(
-                          Duration(milliseconds: value.round()),
-                        );
-                        if (mounted) setState(() => _dragPositionMs = null);
+                        try {
+                          await controller.seekTo(
+                            Duration(milliseconds: value.round()),
+                          );
+                        } finally {
+                          widget.preview.finish();
+                          if (mounted) {
+                            setState(() => _dragPositionMs = null);
+                          }
+                        }
                       }
                     : null,
               ),

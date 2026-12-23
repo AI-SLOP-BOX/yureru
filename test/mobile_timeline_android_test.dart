@@ -35,21 +35,24 @@ void main() {
       });
 
       final engine = FakePlaybackEngine();
-      final preview = VideoScrubPreviewController();
+      await engine.play();
+      final preview = VideoScrubPreviewController(
+        forceAndroidFramePreview: true,
+      );
       addTearDown(preview.dispose);
       await tester.pumpWidget(
         ProviderScope(
           overrides: [engineProvider.overrideWithValue(engine)],
           child: MaterialApp(
             home: Consumer(
-            builder: (context, ref, _) => Scaffold(
-              body: MobileTimeline(
-                engine: engine,
-                ctl: ref.read(playbackControllerProvider),
-                preview: preview,
-                previewSource: '/tmp/android-preview.mp4',
+              builder: (context, ref, _) => Scaffold(
+                body: MobileTimeline(
+                  engine: engine,
+                  ctl: ref.read(playbackControllerProvider),
+                  preview: preview,
+                  previewSource: '/tmp/android-preview.mp4',
+                ),
               ),
-            ),
             ),
           ),
         ),
@@ -68,11 +71,15 @@ void main() {
       expect(previewPositions, isNotEmpty);
       expect(preview.frameReady, isTrue);
       expect(engine.seeks, isEmpty);
+      expect(engine.snapshot.isPlaying, isTrue);
+      expect(engine.pauseCalls, 0);
 
       await gesture.up();
       await tester.pump();
       expect(engine.seeks, hasLength(1));
       expect(engine.seeks.single.inSeconds, greaterThan(50));
+      expect(engine.snapshot.isPlaying, isTrue);
+      expect(engine.pauseCalls, 0);
     },
   );
 }

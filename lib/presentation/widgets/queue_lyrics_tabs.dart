@@ -13,6 +13,7 @@ class QueueLyricsTabs extends ConsumerWidget {
     this.queueCount = 0,
     this.showLyricsTab = true,
     this.showQueueTab = true,
+    this.compact = false,
   });
 
   final bool showLyrics;
@@ -21,21 +22,50 @@ class QueueLyricsTabs extends ConsumerWidget {
   final int queueCount;
   final bool showLyricsTab;
   final bool showQueueTab;
+  final bool compact;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return Row(
+      mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
       children: [
         if (showQueueTab)
-          _Tab(
-            label: ref.tr('next_contents'),
-            count: queueCount,
-            selected: !showLyrics,
-            onTap: onQueue,
-          ),
-        if (showQueueTab && showLyricsTab) const SizedBox(width: 22),
+          compact
+              ? _Tab(
+                  label: ref.tr('next_contents'),
+                  selected: !showLyrics,
+                  onTap: onQueue,
+                  compact: true,
+                )
+              : _Tab(
+                  label: ref.tr('next_contents'),
+                  count: queueCount,
+                  selected: !showLyrics,
+                  onTap: onQueue,
+                ),
+        if (showQueueTab && showLyricsTab)
+          compact
+              ? Container(
+                  key: const ValueKey('queue-tabs-divider'),
+                  width: 1,
+                  height: 24,
+                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                  color: themeTextSub(context).withValues(alpha: 0.28),
+                )
+              : const SizedBox(width: 22),
         if (showLyricsTab)
-          _Tab(label: ref.tr('lyrics'), selected: showLyrics, onTap: onLyrics),
+          compact
+              ? _Tab(
+                  label: ref.tr('lyrics'),
+                  selected: showLyrics,
+                  onTap: onLyrics,
+                  compact: true,
+                )
+              : _Tab(
+                  label: ref.tr('lyrics'),
+                  selected: showLyrics,
+                  onTap: onLyrics,
+                ),
       ],
     );
   }
@@ -47,12 +77,14 @@ class _Tab extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.count,
+    this.compact = false,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
   final int? count;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -61,7 +93,12 @@ class _Tab extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(6),
       child: Padding(
-        padding: const EdgeInsets.only(top: 8, bottom: 9),
+        padding: EdgeInsets.only(
+          top: compact ? 7 : 8,
+          bottom: compact ? 8 : 9,
+          left: compact ? 2 : 0,
+          right: compact ? 2 : 0,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -70,9 +107,10 @@ class _Tab extends StatelessWidget {
               children: [
                 Text(
                   label,
+                  maxLines: 1,
                   style: TextStyle(
                     color: color,
-                    fontSize: 15,
+                    fontSize: compact ? 14 : 15,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   ),
                 ),

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -12,7 +13,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yureru/app_state.dart';
 import 'package:yureru/data/store.dart';
 import 'package:yureru/domain/models.dart';
-import 'package:yureru/library/library_notifier.dart';
 import 'package:yureru/playback/fake_engine.dart';
 import 'package:yureru/playback/playback_engine.dart';
 import 'package:yureru/playback/sleep_timer_provider.dart';
@@ -22,11 +22,14 @@ import 'package:yureru/presentation/screens/immersive_player_screen.dart';
 import 'package:yureru/presentation/screens/videos_screen.dart';
 import 'package:yureru/presentation/shell.dart';
 import 'package:yureru/presentation/theme.dart';
+import 'package:yureru/presentation/widgets/ambient_backdrop.dart';
 import 'package:yureru/presentation/widgets/player_card.dart';
+import 'package:yureru/presentation/widgets/video_scrub_preview.dart';
 
 class _Engine extends FakePlaybackEngine {
   int loads = 0;
   bool hasVideo = false;
+  Future<ui.Image?> Function()? ambientFrameSource;
   @override
   double? get videoAspectRatio => hasVideo ? 16 / 9 : null;
   @override
@@ -40,6 +43,19 @@ class _Engine extends FakePlaybackEngine {
     loads++;
     await super.load(source, autoplay: autoplay);
   }
+
+  @override
+  void setAmbientFrameSource(Future<ui.Image?> Function()? capture) {
+    ambientFrameSource = capture;
+  }
+
+  @override
+  Future<ui.Image?> captureAmbientFrame({
+    Rect? aperture,
+    double spread = 1,
+    double depth = 1,
+    double softness = 1,
+  }) => ambientFrameSource?.call() ?? Future.value(null);
 
   @override
   Future<String?> readEmbeddedLyrics() async => '''
@@ -99,7 +115,7 @@ void main() {
     );
     messenger.setMockStreamHandler(
       const EventChannel('flutter.arthenica.com/ffmpeg_kit_event'),
-      MockStreamHandler.inline(onListen: (_, __) {}),
+      MockStreamHandler.inline(onListen: (_, _) {}),
     );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
@@ -133,12 +149,13 @@ void main() {
 
   Future<(ProviderContainer, _Engine)> pumpPlayer(
     WidgetTester tester,
-    Size size,
-  ) async {
+    Size size, {
+    bool hasVideo = false,
+  }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final engine = _Engine();
+    final engine = _Engine()..hasVideo = hasVideo;
     final repository = InMemoryLibraryRepository();
     await tester.pumpWidget(
       ProviderScope(
@@ -208,6 +225,44 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'compact player mounts live video preview and ambient capture surfaces',
+    (tester) async {
+      final (container, engine) = await pumpPlayer(
+        tester,
+        const Size(390, 844),
+        hasVideo: true,
+      );
+      container.read(viewingPlayerProvider.notifier).state = true;
+      await _settle(tester);
+
+      expect(find.byType(AmbientRoomGlowCanvas), findsOneWidget);
+      expect(find.byType(VideoScrubPreviewSurface), findsOneWidget);
+      final captureSurface = find.byKey(
+        const ValueKey('compact-player-video-capture'),
+      );
+      expect(captureSurface, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: captureSurface,
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsWidgets,
+      );
+      final capturedFrame = await tester.runAsync(
+        () => engine.captureAmbientFrame(),
+      );
+      expect(capturedFrame, isNotNull);
+      capturedFrame?.dispose();
+      container.read(ambientFrameProvider.notifier).captureSourceChanged();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 80)),
+      );
+      expect(container.read(ambientFrameProvider), isNotNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('phone player expands to cinema with an upward swipe', (
     tester,
   ) async {
@@ -226,7 +281,51 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('phone cinema exits with a downward swipe', (tester) async {
+  testWidgets('down swipe from normal player returns to the previous screen', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    await _settle(tester);
+
+    final playerSwipeArea = find.byKey(
+      const ValueKey('player-return-to-library-swipe'),
+    );
+    expect(playerSwipeArea, findsOneWidget);
+    final playerRect = tester.getRect(playerSwipeArea);
+    final gesture = await tester.startGesture(
+      Offset(playerRect.center.dx, playerRect.top + 100),
+      kind: ui.PointerDeviceKind.touch,
+    );
+    await gesture.moveBy(const Offset(0, 64));
+    await tester.pump();
+    await gesture.up();
+    await _settle(tester);
+
+    expect(container.read(viewingPlayerProvider), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone fullscreen shortcut is hidden and more remains visible', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    await _settle(tester);
+
+    final more = find.byIcon(Icons.more_vert_rounded);
+    expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
+    expect(more, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('down swipe in cinema exits to normal player only', (
+    tester,
+  ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final (container, _) = await pumpPlayer(tester, const Size(390, 844));
@@ -242,10 +341,54 @@ void main() {
     await _settle(tester);
 
     expect(container.read(cinemaModeProvider), isFalse);
+    expect(container.read(viewingPlayerProvider), isTrue);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('swiping down from the top edge exits phone cinema', (
+  testWidgets('immersive view exits with a top-to-bottom touch swipe', (
+    tester,
+  ) async {
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(immersiveModeProvider.notifier).state = true;
+    await _settle(tester);
+
+    final gesture = await tester.startGesture(
+      // Start in the empty safe-area margin, away from any child hit target.
+      // This verifies the full-screen listener itself is opaque.
+      const Offset(8, 300),
+      kind: ui.PointerDeviceKind.touch,
+    );
+    await gesture.moveBy(const Offset(0, 62));
+    await tester.pump();
+    expect(container.read(immersiveModeProvider), isFalse);
+    await gesture.up();
+    await tester.pump();
+
+    expect(container.read(immersiveModeProvider), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'phone immersive video exits on a downward swipe from the video',
+    (tester) async {
+      final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+      container.read(immersiveModeProvider.notifier).state = true;
+      await _settle(tester);
+
+      final gesture = await tester.startGesture(
+        const Offset(195, 400),
+        kind: ui.PointerDeviceKind.touch,
+      );
+      await gesture.moveBy(const Offset(0, 64));
+      await tester.pump();
+      expect(container.read(immersiveModeProvider), isFalse);
+      await gesture.up();
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('swiping down from the top edge exits cinema only', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -259,6 +402,124 @@ void main() {
     await gesture.moveBy(const Offset(0, 120));
     await gesture.up();
     await _settle(tester);
+
+    expect(container.read(cinemaModeProvider), isFalse);
+    expect(container.read(viewingPlayerProvider), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone cinema swipe over video exits cinema only', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    container.read(cinemaModeProvider.notifier).state = true;
+    await _settle(tester);
+
+    final gesture = await tester.startGesture(
+      const Offset(195, 400),
+      kind: ui.PointerDeviceKind.touch,
+    );
+    await gesture.moveBy(const Offset(0, 64));
+    await tester.pump();
+    await gesture.up();
+    await _settle(tester);
+    expect(container.read(cinemaModeProvider), isFalse);
+    expect(container.read(viewingPlayerProvider), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone cinema ignores downward swipes started in lower half', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    container.read(cinemaModeProvider.notifier).state = true;
+    await _settle(tester);
+
+    final gesture = await tester.startGesture(
+      const Offset(195, 600),
+      kind: ui.PointerDeviceKind.touch,
+    );
+    await gesture.moveBy(const Offset(0, 64));
+    await gesture.up();
+    await _settle(tester);
+    expect(container.read(cinemaModeProvider), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('trackpad swipe down from the top exits phone cinema', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    container.read(cinemaModeProvider.notifier).state = true;
+    await _settle(tester);
+
+    final gesture = await tester.startGesture(
+      const Offset(195, 24),
+      kind: ui.PointerDeviceKind.trackpad,
+    );
+    await gesture.moveBy(const Offset(0, 64));
+    await tester.pump();
+    expect(container.read(cinemaModeProvider), isFalse);
+    await gesture.up();
+    await _settle(tester);
+
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('trackpad swipe down exits immersive player', (tester) async {
+    final (container, _) = await pumpPlayer(tester, const Size(1200, 800));
+    container.read(immersiveModeProvider.notifier).state = true;
+    await _settle(tester);
+
+    final gesture = await tester.startGesture(
+      const Offset(300, 24),
+      kind: ui.PointerDeviceKind.trackpad,
+    );
+    await gesture.moveBy(const Offset(0, 64));
+    await tester.pump();
+    expect(container.read(immersiveModeProvider), isFalse);
+    await gesture.up();
+    await _settle(tester);
+
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('trackpad scroll from the top exits phone cinema', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final (container, _) = await pumpPlayer(tester, const Size(390, 844));
+    container.read(viewingPlayerProvider.notifier).state = true;
+    container.read(cinemaModeProvider.notifier).state = true;
+    await _settle(tester);
+
+    await tester.sendEventToBinding(
+      const PointerScrollEvent(
+        position: Offset(195, 24),
+        scrollDelta: Offset(0, 36),
+        kind: ui.PointerDeviceKind.trackpad,
+        timeStamp: Duration(milliseconds: 10),
+      ),
+    );
+    await tester.sendEventToBinding(
+      const PointerScrollEvent(
+        position: Offset(195, 24),
+        scrollDelta: Offset(0, 36),
+        kind: ui.PointerDeviceKind.trackpad,
+        timeStamp: Duration(milliseconds: 20),
+      ),
+    );
+    await tester.pump();
 
     expect(container.read(cinemaModeProvider), isFalse);
     expect(tester.takeException(), isNull);

@@ -52,7 +52,13 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
   String? _editingLyricsMediaId;
   String? _lyricsViewedFromMediaId;
   double _headerSwipeDistance = 0;
-  bool _queueSearchOpen = false;
+
+  void _onQueueSearchChanged(String _) {
+    if (_scrollController.hasClients && _scrollController.offset != 0) {
+      _scrollController.jumpTo(0);
+    }
+    setState(() {});
+  }
 
   void _removeQueueItem(int queueIndex) {
     final removesCurrent = ref.read(queueProvider).index == queueIndex;
@@ -157,8 +163,10 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
     final lib = ref.watch(libraryProvider);
     final engine = ref.watch(engineProvider);
     final currentMedia = lib.byId(q.currentId ?? '');
-    final showLyricsTab =
-        currentMedia != null && !currentMedia.lyricsButtonHidden;
+    // Keep the lyrics destination visible while a track is selected. A track
+    // with no lyric source can still be opened from here to inspect or edit
+    // its lyrics state instead of silently losing the tab.
+    final showLyricsTab = currentMedia != null;
     final requestedLyrics = ref.watch(lyricsPanelProvider);
     final lyricsPreference = ref.watch(queueLyricsPreferenceProvider);
     final showLyrics = showLyricsTab && requestedLyrics;
@@ -239,6 +247,7 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
       queueCount: q.queue.length,
       showLyricsTab: showLyricsTab,
       showQueueTab: !editingLyrics,
+      compact: compactQueue,
       onQueue: () {
         _lyricsViewedFromMediaId = null;
         ref.read(queueLyricsPreferenceProvider.notifier).state =
@@ -382,10 +391,26 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                   child: Row(
                     children: [
                       if (compactQueue)
+                        SizedBox(
+                          key: const ValueKey('queue-tabs-boundary'),
+                          height: 44,
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              child: lyricsTabs,
+                            ),
+                          ),
+                        )
+                      else
+                        lyricsTabs,
+                      if (compactQueue && !editingLyrics) ...[
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Container(
-                            key: const ValueKey('queue-tabs-boundary'),
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            key: const ValueKey('queue-search-boundary'),
+                            height: 44,
                             decoration: BoxDecoration(
                               color: themeCard(context).withValues(alpha: 0.58),
                               border: Border.all(
@@ -396,78 +421,93 @@ class _QueuePanelState extends ConsumerState<QueuePanel> {
                               ),
                               borderRadius: BorderRadius.circular(22),
                             ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: _queueSearchOpen
-                                      ? TextField(
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final shortHint = constraints.maxWidth < 220;
+                                return Row(
+                                  children: [
+                                    const SizedBox(width: 10),
+                                    Transform.translate(
+                                      offset: const Offset(0, -1),
+                                      child: Icon(
+                                        Icons.search_rounded,
+                                        key: const ValueKey(
+                                          'queue-search-icon',
+                                        ),
+                                        size: 20,
+                                        color: themeTextSub(context),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Transform.translate(
+                                        offset: const Offset(0, -3),
+                                        child: TextField(
+                                          key: const ValueKey(
+                                            'queue-search-field',
+                                          ),
                                           controller: _queueSearchController,
-                                          autofocus: true,
-                                          onChanged: (_) => setState(() {}),
                                           textInputAction:
                                               TextInputAction.search,
+                                          textAlignVertical:
+                                              TextAlignVertical.top,
+                                          onChanged: _onQueueSearchChanged,
                                           decoration: InputDecoration(
                                             isDense: true,
-                                            hintText: ref.tr('search_queue'),
-                                            prefixIcon: const Icon(
-                                              Icons.search_rounded,
+                                            filled: false,
+                                            hintText: ref.tr(
+                                              shortHint
+                                                  ? 'search'
+                                                  : 'search_queue',
                                             ),
-                                            prefixIconConstraints:
-                                                const BoxConstraints(
-                                                  minWidth: 38,
-                                                  minHeight: 38,
-                                                ),
                                             border: InputBorder.none,
+                                            enabledBorder: InputBorder.none,
+                                            focusedBorder: InputBorder.none,
+                                            disabledBorder: InputBorder.none,
+                                            errorBorder: InputBorder.none,
+                                            focusedErrorBorder:
+                                                InputBorder.none,
+                                            contentPadding: EdgeInsets.zero,
                                           ),
-                                        )
-                                      : SingleChildScrollView(
-                                          scrollDirection: Axis.horizontal,
-                                          child: lyricsTabs,
                                         ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                      else
-                        lyricsTabs,
-                      if (compactQueue && !editingLyrics) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          key: const ValueKey('queue-search-boundary'),
-                          decoration: BoxDecoration(
-                            color: themeCard(context).withValues(alpha: 0.58),
-                            border: Border.all(
-                              color: themeTextSub(
-                                context,
-                              ).withValues(alpha: 0.38),
-                              width: 1.2,
-                            ),
-                            shape: BoxShape.circle,
-                          ),
-                          child: IconButton(
-                            key: const ValueKey('queue-search-button'),
-                            tooltip: ref.tr(
-                              _queueSearchOpen ? 'close' : 'search_queue',
-                            ),
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () {
-                              setState(() {
-                                _queueSearchOpen = !_queueSearchOpen;
-                                if (!_queueSearchOpen) {
-                                  _queueSearchController.clear();
-                                }
-                              });
-                            },
-                            icon: Icon(
-                              _queueSearchOpen
-                                  ? Icons.close_rounded
-                                  : Icons.search_rounded,
+                                      ),
+                                    ),
+                                    if (_queueSearchController.text.isNotEmpty)
+                                      IconButton(
+                                        key: const ValueKey(
+                                          'queue-search-clear',
+                                        ),
+                                        tooltip: ref.tr('clear'),
+                                        visualDensity: VisualDensity.compact,
+                                        onPressed: () {
+                                          _queueSearchController.clear();
+                                          setState(() {});
+                                        },
+                                        icon: const Icon(
+                                          Icons.close_rounded,
+                                          size: 18,
+                                        ),
+                                      )
+                                    else
+                                      const SizedBox(width: 8),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ),
                       ],
-                      if (widget.onClose != null) ...[
+                      if (compactQueue && widget.onClose != null) ...[
+                        const SizedBox(width: 8),
+                        IconButton(
+                          key: const ValueKey('close-queue-panel'),
+                          tooltip: ref.tr('close'),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: widget.onClose,
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                        ),
+                      ],
+                      if (widget.onClose != null && !compactQueue) ...[
                         const Spacer(),
                         IconButton(
                           key: const ValueKey('close-queue-panel'),

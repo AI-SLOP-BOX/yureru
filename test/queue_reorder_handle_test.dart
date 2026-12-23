@@ -76,17 +76,36 @@ void main() {
       ),
       findsOneWidget,
     );
-    final queueTabsBoundary = tester.widget<Container>(
+    final queueTabsBoundary = tester.widget<SizedBox>(
       find.byKey(const ValueKey('queue-tabs-boundary')),
     );
-    final boundaryDecoration = queueTabsBoundary.decoration! as BoxDecoration;
-    expect(boundaryDecoration.color, isNotNull);
-    expect(boundaryDecoration.border!.top.width, greaterThan(1));
+    expect(queueTabsBoundary.height, 44);
     expect(find.byKey(const ValueKey('queue-search-boundary')), findsOneWidget);
+    final searchBoundary = tester.widget<Container>(
+      find.byKey(const ValueKey('queue-search-boundary')),
+    );
+    final searchDecoration = searchBoundary.decoration! as BoxDecoration;
+    expect(searchDecoration.borderRadius, BorderRadius.circular(22));
+    expect(
+      tester.getSize(find.byKey(const ValueKey('queue-search-boundary'))).width,
+      greaterThan(72),
+    );
+    expect(
+      tester
+          .getSize(find.byKey(const ValueKey('queue-search-boundary')))
+          .height,
+      closeTo(
+        tester
+            .getSize(find.byKey(const ValueKey('queue-tabs-boundary')))
+            .height,
+        0.5,
+      ),
+    );
+    expect(find.byKey(const ValueKey('queue-search-field')), findsOneWidget);
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('queue-tabs-boundary')),
-        matching: find.byKey(const ValueKey('queue-search-button')),
+        matching: find.byKey(const ValueKey('queue-search-field')),
       ),
       findsNothing,
     );
@@ -104,6 +123,120 @@ void main() {
     expect(queue.state.currentId, 'first');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('queue search scrolls filtered results back to the first match', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() {
+      tester.view.reset();
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    final media = List.generate(
+      60,
+      (index) => MediaItem(
+        id: 'video-$index',
+        title: '動画 $index',
+        localPath: '/tmp/video-$index.mp4',
+      ),
+    );
+    final repository = InMemoryLibraryRepository();
+    final queue = _QueueTestNotifier(media.map((item) => item.id).toList());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeLanguageCodeProvider.overrideWithValue('ja'),
+          repositoryProvider.overrideWithValue(repository),
+          libraryProvider.overrideWith(
+            (_) => _QueueTestLibrary(repository, media),
+          ),
+          queueProvider.overrideWith((_) => queue),
+          queueLyricsPreferenceProvider.overrideWith(
+            (_) => QueueLyricsPreference.queue,
+          ),
+          engineProvider.overrideWithValue(FakePlaybackEngine()),
+        ],
+        child: MaterialApp(
+          theme: yureruTheme(),
+          home: const Scaffold(
+            body: QueuePanel(width: 390, opaqueSurface: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final queueList = find.byKey(const ValueKey('queue-list'));
+    await tester.drag(queueList, const Offset(0, -2200));
+    await tester.pumpAndSettle();
+    expect(find.text('動画 0').hitTestable(), findsNothing);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('queue-search-field')),
+      '動画 4',
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.descendant(of: queueList, matching: find.text('動画 4')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'phone queue keeps lyrics tab beside the minimal search control',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() {
+        tester.view.reset();
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      final media = MediaItem(
+        id: 'with-lyrics',
+        title: '歌詞あり',
+        localPath: '/tmp/with-lyrics.mp4',
+        lyricsPath: '/tmp/with-lyrics.lrc',
+        lyricsButtonHidden: true,
+      );
+      final repository = InMemoryLibraryRepository();
+      final queue = _QueueTestNotifier([media.id]);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            activeLanguageCodeProvider.overrideWithValue('ja'),
+            repositoryProvider.overrideWithValue(repository),
+            libraryProvider.overrideWith(
+              (_) => _QueueTestLibrary(repository, [media]),
+            ),
+            queueProvider.overrideWith((_) => queue),
+            queueLyricsPreferenceProvider.overrideWith(
+              (_) => QueueLyricsPreference.queue,
+            ),
+            engineProvider.overrideWithValue(FakePlaybackEngine()),
+          ],
+          child: MaterialApp(
+            theme: yureruTheme(),
+            home: const Scaffold(
+              body: QueuePanel(width: 390, opaqueSurface: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('次のコンテンツ'), findsOneWidget);
+      expect(find.text('歌詞'), findsOneWidget);
+      expect(find.byKey(const ValueKey('queue-search-field')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('phone queue thumbnail long press starts a Space drag', (
     tester,

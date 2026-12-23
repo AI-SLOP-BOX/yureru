@@ -94,13 +94,21 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
   Timer? _compactCinemaHideTimer;
   bool _compactCinemaControlsVisible = false;
   double _compactCinemaSwipeDistance = 0;
+  bool _compactCinemaSwipeStartedInTopHalf = false;
   int? _compactCinemaSwipePointer;
   Offset? _compactCinemaSwipeStart;
+  int? _playerReturnSwipePointer;
+  Offset? _playerReturnSwipeStart;
+  int? _compactCinemaPanZoomPointer;
+  double _compactCinemaPanZoomDistance = 0;
+  double _compactCinemaScrollDistance = 0;
+  Timer? _compactCinemaScrollResetTimer;
 
   // Linear drag scrub over the video
   bool _isLinearDragging = false;
   double _dragAccumulatedDelta = 0.0;
   Duration _dragStartPos = Duration.zero;
+  Duration _dragTargetPos = Duration.zero;
   double? _cinemaSeekPositionMs;
   bool _queueSheetExpanded = false;
   double _queueButtonSwipeDistance = 0;
@@ -478,6 +486,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
 
   void _showCompactCinemaControls() {
     _compactCinemaHideTimer?.cancel();
+    _compactCinemaScrollResetTimer?.cancel();
     if (!_compactCinemaControlsVisible && mounted) {
       setState(() => _compactCinemaControlsVisible = true);
     }
@@ -700,6 +709,11 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
   void _closeCompactQueue() {
     ref.read(queueVisibleProvider.notifier).state = false;
     setState(() => _queueSheetExpanded = false);
+  }
+
+  void _returnToLibrary() {
+    ref.read(viewingPlayerProvider.notifier).state = false;
+    ref.read(queueVisibleProvider.notifier).state = false;
   }
 
   Widget _playPauseGlyph(bool isPlaying, double size, Color color) =>
@@ -1149,9 +1163,49 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
         }
       },
       child: Listener(
-        onPointerDown: _onPointerDown,
-        onPointerUp: _onPointerUp,
-        onPointerCancel: _onPointerUp,
+        key: const ValueKey('player-return-to-library-swipe'),
+        onPointerDown: (event) {
+          _onPointerDown(event);
+          if (isCinema || event.kind != PointerDeviceKind.touch) return;
+          if (event.localPosition.dy >
+              MediaQuery.sizeOf(context).height * 0.5) {
+            _playerReturnSwipePointer = null;
+            _playerReturnSwipeStart = null;
+            return;
+          }
+          _playerReturnSwipePointer = event.pointer;
+          _playerReturnSwipeStart = event.localPosition;
+        },
+        onPointerMove: (event) {
+          if (event.pointer != _playerReturnSwipePointer) return;
+          final start = _playerReturnSwipeStart;
+          if (start == null) return;
+          final delta = event.localPosition - start;
+          if (delta.dy > 40 && delta.dy > delta.dx.abs() * 1.15) {
+            _playerReturnSwipePointer = null;
+            _playerReturnSwipeStart = null;
+            _returnToLibrary();
+          }
+        },
+        onPointerUp: (event) {
+          _onPointerUp(event);
+          if (event.pointer != _playerReturnSwipePointer) return;
+          final start = _playerReturnSwipeStart;
+          _playerReturnSwipePointer = null;
+          _playerReturnSwipeStart = null;
+          if (start == null) return;
+          final delta = event.localPosition - start;
+          if (delta.dy > 40 && delta.dy > delta.dx.abs() * 1.15) {
+            _returnToLibrary();
+          }
+        },
+        onPointerCancel: (event) {
+          _onPointerUp(event);
+          if (event.pointer == _playerReturnSwipePointer) {
+            _playerReturnSwipePointer = null;
+            _playerReturnSwipeStart = null;
+          }
+        },
         child: Stack(
           alignment: Alignment.center,
           children: [
@@ -1180,6 +1234,15 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                     _isLinearDragging = true;
                     _dragAccumulatedDelta = 0.0;
                     _dragStartPos = engine.snapshot.position;
+                    _dragTargetPos = _dragStartPos;
+                    if (media.localPath.isNotEmpty) {
+                      unawaited(
+                        _videoScrubPreview.begin(
+                          media.localPath,
+                          _dragStartPos,
+                        ),
+                      );
+                    }
                   },
                   onHorizontalDragUpdate: (details) {
                     _onPointerHover();
@@ -1195,11 +1258,22 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                           .round();
                       final targetMs = (_dragStartPos.inMilliseconds + deltaMs)
                           .clamp(0, dur.inMilliseconds);
-                      ctl.seekTo(Duration(milliseconds: targetMs));
+                      _dragTargetPos = Duration(milliseconds: targetMs);
+                      _videoScrubPreview.update(_dragTargetPos);
                     }
                   },
-                  onHorizontalDragEnd: (details) {
+                  onHorizontalDragEnd: (details) async {
+                    try {
+                      await ctl.seekTo(_dragTargetPos);
+                    } finally {
+                      _videoScrubPreview.finish();
+                      _isLinearDragging = false;
+                      _startHideTimer(reset: true);
+                    }
+                  },
+                  onHorizontalDragCancel: () {
                     _isLinearDragging = false;
+                    _videoScrubPreview.finish();
                     _startHideTimer(reset: true);
                   },
                   onTap: () {
@@ -1653,22 +1727,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                           size: 26,
                                         ),
                                         color: textPrimary,
-                                        onPressed: () {
-                                          ref
-                                                  .read(
-                                                    viewingPlayerProvider
-                                                        .notifier,
-                                                  )
-                                                  .state =
-                                              false;
-                                          ref
-                                                  .read(
-                                                    queueVisibleProvider
-                                                        .notifier,
-                                                  )
-                                                  .state =
-                                              false;
-                                        },
+                                        onPressed: _returnToLibrary,
                                       ),
                                     ),
                                   ),
@@ -2446,20 +2505,88 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
           ? Colors.black
           : Theme.of(context).scaffoldBackgroundColor,
       body: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerSignal: (event) {
+          if (event is! PointerScrollEvent ||
+              event.localPosition.dy >
+                  MediaQuery.sizeOf(context).height * 0.35) {
+            return;
+          }
+          if (event.scrollDelta.dy <= 0) {
+            _compactCinemaScrollDistance = 0;
+            _compactCinemaScrollResetTimer?.cancel();
+            return;
+          }
+          _compactCinemaScrollDistance += event.scrollDelta.dy;
+          _compactCinemaScrollResetTimer?.cancel();
+          _compactCinemaScrollResetTimer = Timer(
+            const Duration(milliseconds: 280),
+            () => _compactCinemaScrollDistance = 0,
+          );
+          if (_compactCinemaScrollDistance > 64) {
+            _compactCinemaScrollDistance = 0;
+            _compactCinemaScrollResetTimer?.cancel();
+            ref.read(cinemaModeProvider.notifier).state = false;
+          }
+        },
+        onPointerPanZoomStart: (event) {
+          if (event.localPosition.dy >
+              MediaQuery.sizeOf(context).height * 0.35) {
+            _compactCinemaPanZoomPointer = null;
+            _compactCinemaPanZoomDistance = 0;
+            return;
+          }
+          _compactCinemaPanZoomPointer = event.pointer;
+          _compactCinemaPanZoomDistance = 0;
+        },
+        onPointerPanZoomUpdate: (event) {
+          if (event.pointer != _compactCinemaPanZoomPointer) return;
+          _compactCinemaPanZoomDistance += event.localPanDelta.dy;
+          if (_compactCinemaPanZoomDistance > 48) {
+            _compactCinemaPanZoomPointer = null;
+            ref.read(cinemaModeProvider.notifier).state = false;
+          }
+        },
+        onPointerPanZoomEnd: (event) {
+          if (event.pointer != _compactCinemaPanZoomPointer) return;
+          final shouldExit = _compactCinemaPanZoomDistance > 40;
+          _compactCinemaPanZoomPointer = null;
+          _compactCinemaPanZoomDistance = 0;
+          if (shouldExit) {
+            ref.read(cinemaModeProvider.notifier).state = false;
+          }
+        },
         onPointerDown: (event) {
-          if (event.kind != PointerDeviceKind.touch ||
-              event.localPosition.dy > 128) {
+          // A downward exit gesture should also work when the finger starts
+          // on the video itself. The native video surface can win Flutter's
+          // drag arena, so track the touch at Listener level across the frame.
+          if (event.kind != PointerDeviceKind.touch) return;
+          if (event.localPosition.dy >
+              MediaQuery.sizeOf(context).height * 0.5) {
+            _compactCinemaSwipePointer = null;
+            _compactCinemaSwipeStart = null;
             return;
           }
           _compactCinemaSwipePointer = event.pointer;
           _compactCinemaSwipeStart = event.localPosition;
+        },
+        onPointerMove: (event) {
+          if (event.pointer != _compactCinemaSwipePointer) return;
+          final start = _compactCinemaSwipeStart;
+          if (start == null) return;
+          final delta = event.localPosition - start;
+          if (delta.dy > 40 && delta.dy > delta.dx.abs() * 1.15) {
+            _compactCinemaSwipePointer = null;
+            _compactCinemaSwipeStart = null;
+            ref.read(cinemaModeProvider.notifier).state = false;
+          }
         },
         onPointerUp: (event) {
           if (event.pointer != _compactCinemaSwipePointer) return;
           final start = _compactCinemaSwipeStart;
           _compactCinemaSwipePointer = null;
           _compactCinemaSwipeStart = null;
-          if (start != null && event.localPosition.dy > start.dy + 48) {
+          if (start != null && event.localPosition.dy > start.dy + 40) {
             ref.read(cinemaModeProvider.notifier).state = false;
           }
         },
@@ -2473,14 +2600,30 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
           key: const ValueKey('compact-cinema-swipe-surface'),
           behavior: HitTestBehavior.opaque,
           onTap: _showCompactCinemaControls,
-          onVerticalDragStart: (_) => _compactCinemaSwipeDistance = 0,
+          onVerticalDragStart: (details) {
+            _compactCinemaSwipeStartedInTopHalf =
+                details.localPosition.dy <=
+                MediaQuery.sizeOf(context).height * 0.5;
+            _compactCinemaSwipeDistance = 0;
+          },
           onVerticalDragUpdate: (details) {
-            _compactCinemaSwipeDistance += details.delta.dy;
+            if (_compactCinemaSwipeStartedInTopHalf) {
+              _compactCinemaSwipeDistance += details.delta.dy;
+            }
           },
           onVerticalDragEnd: (_) {
-            if (_compactCinemaSwipeDistance > 48) {
+            final shouldExit =
+                _compactCinemaSwipeStartedInTopHalf &&
+                _compactCinemaSwipeDistance > 48;
+            _compactCinemaSwipeStartedInTopHalf = false;
+            _compactCinemaSwipeDistance = 0;
+            if (shouldExit) {
               ref.read(cinemaModeProvider.notifier).state = false;
             }
+          },
+          onVerticalDragCancel: () {
+            _compactCinemaSwipeStartedInTopHalf = false;
+            _compactCinemaSwipeDistance = 0;
           },
           child: Stack(
             fit: StackFit.expand,
@@ -2731,6 +2874,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
             ? Colors.transparent
             : Theme.of(context).scaffoldBackgroundColor,
         body: Listener(
+          key: const ValueKey('player-return-to-library-swipe'),
           onPointerDown: (event) {
             if (!isNarrowWindow || event.kind != PointerDeviceKind.touch) {
               return;
@@ -2739,21 +2883,50 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
             if (event.localPosition.dy >= height - 180) {
               _playerExpandSwipePointer = event.pointer;
               _playerExpandSwipeStart = event.localPosition;
+            } else if (event.localPosition.dy <= height * 0.5) {
+              _playerReturnSwipePointer = event.pointer;
+              _playerReturnSwipeStart = event.localPosition;
+            }
+          },
+          onPointerMove: (event) {
+            if (event.pointer != _playerReturnSwipePointer) return;
+            final start = _playerReturnSwipeStart;
+            if (start == null) return;
+            final delta = event.localPosition - start;
+            if (delta.dy > 40 && delta.dy > delta.dx.abs() * 1.15) {
+              _playerReturnSwipePointer = null;
+              _playerReturnSwipeStart = null;
+              _returnToLibrary();
             }
           },
           onPointerUp: (event) {
-            if (event.pointer != _playerExpandSwipePointer) return;
-            final start = _playerExpandSwipeStart;
-            _playerExpandSwipePointer = null;
-            _playerExpandSwipeStart = null;
-            if (start != null && event.localPosition.dy < start.dy - 48) {
-              ref.read(cinemaModeProvider.notifier).state = true;
+            if (event.pointer == _playerExpandSwipePointer) {
+              final start = _playerExpandSwipeStart;
+              _playerExpandSwipePointer = null;
+              _playerExpandSwipeStart = null;
+              if (start != null && event.localPosition.dy < start.dy - 48) {
+                ref.read(cinemaModeProvider.notifier).state = true;
+              }
+            }
+            if (event.pointer == _playerReturnSwipePointer) {
+              final start = _playerReturnSwipeStart;
+              _playerReturnSwipePointer = null;
+              _playerReturnSwipeStart = null;
+              if (start == null) return;
+              final delta = event.localPosition - start;
+              if (delta.dy > 40 && delta.dy > delta.dx.abs() * 1.15) {
+                _returnToLibrary();
+              }
             }
           },
           onPointerCancel: (event) {
             if (event.pointer == _playerExpandSwipePointer) {
               _playerExpandSwipePointer = null;
               _playerExpandSwipeStart = null;
+            }
+            if (event.pointer == _playerReturnSwipePointer) {
+              _playerReturnSwipePointer = null;
+              _playerReturnSwipeStart = null;
             }
           },
           child: Stack(
@@ -2804,7 +2977,8 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                     final narrowToolbar =
                                         toolbarConstraints.maxWidth < 360;
                                     final trailingButtonCount =
-                                        2 +
+                                        1 +
+                                        (!isPhoneSize ? 1 : 0) +
                                         (supportsPictureInPicture ? 1 : 0) +
                                         (!isPhoneSize && !narrowToolbar
                                             ? 1
@@ -2825,22 +2999,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                           ),
                                           color: textPrimary,
                                           tooltip: ref.tr('library'),
-                                          onPressed: () {
-                                            ref
-                                                    .read(
-                                                      viewingPlayerProvider
-                                                          .notifier,
-                                                    )
-                                                    .state =
-                                                false;
-                                            ref
-                                                    .read(
-                                                      queueVisibleProvider
-                                                          .notifier,
-                                                    )
-                                                    .state =
-                                                false;
-                                          },
+                                          onPressed: _returnToLibrary,
                                         ),
                                         Expanded(
                                           child: Transform.translate(
@@ -2972,27 +3131,28 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                                   enabled: q.hasCurrent,
                                                 ),
                                               ),
-                                            IconButton(
-                                              visualDensity: narrowToolbar
-                                                  ? VisualDensity.compact
-                                                  : VisualDensity.standard,
-                                              icon: const Icon(
-                                                Icons.fullscreen_rounded,
-                                                size: 24,
+                                            if (!isPhoneSize)
+                                              IconButton(
+                                                visualDensity: narrowToolbar
+                                                    ? VisualDensity.compact
+                                                    : VisualDensity.standard,
+                                                icon: const Icon(
+                                                  Icons.fullscreen_rounded,
+                                                  size: 24,
+                                                ),
+                                                color: textPrimary,
+                                                tooltip:
+                                                    '${ref.tr('fullscreen')} (F)',
+                                                onPressed: () {
+                                                  ref
+                                                          .read(
+                                                            cinemaModeProvider
+                                                                .notifier,
+                                                          )
+                                                          .state =
+                                                      true;
+                                                },
                                               ),
-                                              color: textPrimary,
-                                              tooltip:
-                                                  '${ref.tr('fullscreen')} (F)',
-                                              onPressed: () {
-                                                ref
-                                                        .read(
-                                                          cinemaModeProvider
-                                                              .notifier,
-                                                        )
-                                                        .state =
-                                                    true;
-                                              },
-                                            ),
                                             if (!isPhoneSize && !narrowToolbar)
                                               IconButton(
                                                 tooltip: ref.tr('immersive'),
@@ -3017,11 +3177,30 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                                     ? 40
                                                     : 48,
                                               ),
-                                              icon: Icon(
-                                                Icons.more_vert_rounded,
-                                                size: 24,
-                                                color: textPrimary,
-                                              ),
+                                              icon: isPhoneSize
+                                                  ? null
+                                                  : Icon(
+                                                      Icons.more_vert_rounded,
+                                                      size: 24,
+                                                      color: textPrimary,
+                                                    ),
+                                              padding: isPhoneSize
+                                                  ? EdgeInsets.zero
+                                                  : const EdgeInsets.all(8),
+                                              iconSize: isPhoneSize ? 22 : 24,
+                                              child: isPhoneSize
+                                                  ? SizedBox.square(
+                                                      dimension: 40,
+                                                      child: Center(
+                                                        child: Icon(
+                                                          Icons
+                                                              .more_vert_rounded,
+                                                          size: 22,
+                                                          color: textPrimary,
+                                                        ),
+                                                      ),
+                                                    )
+                                                  : null,
                                               color: themePanelSolid(context),
                                               shape: RoundedRectangleBorder(
                                                 borderRadius:
@@ -3578,31 +3757,41 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                                                       PlayerViewMode
                                                                           .media
                                                                 ? (snap.initialized
-                                                                      ? Stack(
-                                                                          fit: StackFit
-                                                                              .expand,
-                                                                          children: [
-                                                                            ThumbImage(
-                                                                              seed: media.id,
-                                                                              mediaId: media.id,
-                                                                              localPath: media.localPath,
-                                                                              expand: true,
+                                                                      ? RepaintBoundary(
+                                                                          key:
+                                                                              _ambientVideoCaptureKey,
+                                                                          child: Stack(
+                                                                            key: const ValueKey(
+                                                                              'compact-player-video-capture',
                                                                             ),
-                                                                            if (engine.videoAspectRatio !=
-                                                                                null)
-                                                                              _videoSurface(
-                                                                                engine,
+                                                                            fit:
+                                                                                StackFit.expand,
+                                                                            children: [
+                                                                              ThumbImage(
+                                                                                seed: media.id,
+                                                                                mediaId: media.id,
+                                                                                localPath: media.localPath,
+                                                                                expand: true,
                                                                               ),
-                                                                            if (videoLyricsSettings.enabled)
-                                                                              VideoLyricsOverlay(
-                                                                                key: ValueKey(
-                                                                                  'compact-video-lyrics-${media.id}',
+                                                                              if (engine.videoAspectRatio !=
+                                                                                  null)
+                                                                                _videoSurface(
+                                                                                  engine,
                                                                                 ),
-                                                                                media: media,
-                                                                                engine: engine,
-                                                                                settings: videoLyricsSettings,
+                                                                              VideoScrubPreviewSurface(
+                                                                                preview: _videoScrubPreview,
                                                                               ),
-                                                                          ],
+                                                                              if (videoLyricsSettings.enabled)
+                                                                                VideoLyricsOverlay(
+                                                                                  key: ValueKey(
+                                                                                    'compact-video-lyrics-${media.id}',
+                                                                                  ),
+                                                                                  media: media,
+                                                                                  engine: engine,
+                                                                                  settings: videoLyricsSettings,
+                                                                                ),
+                                                                            ],
+                                                                          ),
                                                                         )
                                                                       : ThumbImage(
                                                                           seed:
