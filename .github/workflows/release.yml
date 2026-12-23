@@ -7,12 +7,19 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      android_only:
+        description: Build only the signed Android APK
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   build-macos:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: macos-latest
     steps:
       - name: Checkout code
@@ -55,6 +62,7 @@ jobs:
           files: build/Yureru-macos.dmg
 
   build-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -94,6 +102,7 @@ jobs:
           files: build/Yureru-windows-x64.zip
 
   build-linux:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -237,6 +246,7 @@ jobs:
           files: build/Yureru-android.apk
 
   build-ios:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: macos-latest
     steps:
       - name: Checkout code

@@ -112,9 +112,6 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
   double? _cinemaSeekPositionMs;
   bool _queueSheetExpanded = false;
   double _queueButtonSwipeDistance = 0;
-  double _playerExpandSwipeDistance = 0;
-  int? _playerExpandSwipePointer;
-  Offset? _playerExpandSwipeStart;
   bool _queuePositionReportScheduled = false;
   double? _queueSheetTop;
   String? _visualAspectRatioKey;
@@ -2880,10 +2877,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
               return;
             }
             final height = MediaQuery.sizeOf(context).height;
-            if (event.localPosition.dy >= height - 180) {
-              _playerExpandSwipePointer = event.pointer;
-              _playerExpandSwipeStart = event.localPosition;
-            } else if (event.localPosition.dy <= height * 0.5) {
+            if (event.localPosition.dy <= height * 0.5) {
               _playerReturnSwipePointer = event.pointer;
               _playerReturnSwipeStart = event.localPosition;
             }
@@ -2900,14 +2894,6 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
             }
           },
           onPointerUp: (event) {
-            if (event.pointer == _playerExpandSwipePointer) {
-              final start = _playerExpandSwipeStart;
-              _playerExpandSwipePointer = null;
-              _playerExpandSwipeStart = null;
-              if (start != null && event.localPosition.dy < start.dy - 48) {
-                ref.read(cinemaModeProvider.notifier).state = true;
-              }
-            }
             if (event.pointer == _playerReturnSwipePointer) {
               final start = _playerReturnSwipeStart;
               _playerReturnSwipePointer = null;
@@ -2920,10 +2906,6 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
             }
           },
           onPointerCancel: (event) {
-            if (event.pointer == _playerExpandSwipePointer) {
-              _playerExpandSwipePointer = null;
-              _playerExpandSwipeStart = null;
-            }
             if (event.pointer == _playerReturnSwipePointer) {
               _playerReturnSwipePointer = null;
               _playerReturnSwipeStart = null;
@@ -2977,8 +2959,7 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                     final narrowToolbar =
                                         toolbarConstraints.maxWidth < 360;
                                     final trailingButtonCount =
-                                        1 +
-                                        (!isPhoneSize ? 1 : 0) +
+                                        2 +
                                         (supportsPictureInPicture ? 1 : 0) +
                                         (!isPhoneSize && !narrowToolbar
                                             ? 1
@@ -3131,28 +3112,36 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                                                   enabled: q.hasCurrent,
                                                 ),
                                               ),
-                                            if (!isPhoneSize)
-                                              IconButton(
-                                                visualDensity: narrowToolbar
-                                                    ? VisualDensity.compact
-                                                    : VisualDensity.standard,
-                                                icon: const Icon(
-                                                  Icons.fullscreen_rounded,
-                                                  size: 24,
-                                                ),
-                                                color: textPrimary,
-                                                tooltip:
-                                                    '${ref.tr('fullscreen')} (F)',
-                                                onPressed: () {
-                                                  ref
-                                                          .read(
-                                                            cinemaModeProvider
-                                                                .notifier,
-                                                          )
-                                                          .state =
-                                                      true;
-                                                },
+                                            IconButton(
+                                              visualDensity: narrowToolbar
+                                                  ? VisualDensity.compact
+                                                  : VisualDensity.standard,
+                                              constraints: isPhoneSize
+                                                  ? const BoxConstraints.tightFor(
+                                                      width: 40,
+                                                      height: 40,
+                                                    )
+                                                  : null,
+                                              padding: isPhoneSize
+                                                  ? EdgeInsets.zero
+                                                  : null,
+                                              icon: const Icon(
+                                                Icons.fullscreen_rounded,
+                                                size: 24,
                                               ),
+                                              color: textPrimary,
+                                              tooltip:
+                                                  '${ref.tr('fullscreen')} (F)',
+                                              onPressed: () {
+                                                ref
+                                                        .read(
+                                                          cinemaModeProvider
+                                                              .notifier,
+                                                        )
+                                                        .state =
+                                                    true;
+                                              },
+                                            ),
                                             if (!isPhoneSize && !narrowToolbar)
                                               IconButton(
                                                 tooltip: ref.tr('immersive'),
@@ -3955,117 +3944,92 @@ class _PlayerCardState extends ConsumerState<PlayerCard> {
                             const SizedBox(height: 12),
 
                             // 5. Transport Bar (Shuffle, Prev, Play/Pause Circle, Repeat)
-                            GestureDetector(
-                              key: const ValueKey(
-                                'compact-player-expand-swipe',
-                              ),
-                              behavior: HitTestBehavior.opaque,
-                              onVerticalDragStart: isNarrowWindow
-                                  ? (_) => _playerExpandSwipeDistance = 0
-                                  : null,
-                              onVerticalDragUpdate: isNarrowWindow
-                                  ? (details) => _playerExpandSwipeDistance +=
-                                        details.delta.dy
-                                  : null,
-                              onVerticalDragEnd: isNarrowWindow
-                                  ? (_) {
-                                      if (_playerExpandSwipeDistance < -48) {
-                                        ref
-                                                .read(
-                                                  cinemaModeProvider.notifier,
-                                                )
-                                                .state =
-                                            true;
-                                      }
-                                    }
-                                  : null,
-                              child: AnimatedOpacity(
-                                key: const ValueKey('compact-player-transport'),
-                                opacity:
-                                    useVideoOverlay && !keepVideoControlsVisible
-                                    ? (_controlsVisible ? 1 : 0)
-                                    : 1,
-                                duration: const Duration(milliseconds: 240),
-                                curve: Curves.easeInOut,
-                                child: IgnorePointer(
-                                  ignoring:
-                                      useVideoOverlay &&
-                                      !keepVideoControlsVisible &&
-                                      !_controlsVisible,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                    ),
-                                    child: Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceEvenly,
-                                      children: [
-                                        // Shuffle
-                                        PlaybackShuffleButton(
-                                          iconSize: 26,
-                                          activeColor: transportArrowColor,
-                                          inactiveColor: transportArrowColor,
-                                        ),
+                            AnimatedOpacity(
+                              key: const ValueKey('compact-player-transport'),
+                              opacity:
+                                  useVideoOverlay && !keepVideoControlsVisible
+                                  ? (_controlsVisible ? 1 : 0)
+                                  : 1,
+                              duration: const Duration(milliseconds: 240),
+                              curve: Curves.easeInOut,
+                              child: IgnorePointer(
+                                ignoring:
+                                    useVideoOverlay &&
+                                    !keepVideoControlsVisible &&
+                                    !_controlsVisible,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceEvenly,
+                                    children: [
+                                      // Shuffle
+                                      PlaybackShuffleButton(
+                                        iconSize: 26,
+                                        activeColor: transportArrowColor,
+                                        inactiveColor: transportArrowColor,
+                                      ),
 
-                                        // Skip Previous
-                                        IconButton(
-                                          tooltip: ref.tr('prev_video'),
-                                          icon: TransportIcon.previous(
-                                            size: compactSkipSize,
-                                            color: transportArrowColor,
-                                          ),
-                                          onPressed: () => ctl.playPrev(),
+                                      // Skip Previous
+                                      IconButton(
+                                        tooltip: ref.tr('prev_video'),
+                                        icon: TransportIcon.previous(
+                                          size: compactSkipSize,
+                                          color: transportArrowColor,
                                         ),
+                                        onPressed: () => ctl.playPrev(),
+                                      ),
 
-                                        // Play / Pause Button
-                                        Material(
-                                          color: Colors.transparent,
-                                          shape: const CircleBorder(),
-                                          elevation: 0,
-                                          child: InkWell(
-                                            customBorder: const CircleBorder(),
-                                            onTap: () => ctl.toggle(),
-                                            child: Padding(
-                                              padding: const EdgeInsets.all(16),
-                                              child: _playPauseGlyph(
-                                                snap.isPlaying,
-                                                compactPlayPauseSize,
-                                                playIconColor,
-                                              ),
+                                      // Play / Pause Button
+                                      Material(
+                                        color: Colors.transparent,
+                                        shape: const CircleBorder(),
+                                        elevation: 0,
+                                        child: InkWell(
+                                          customBorder: const CircleBorder(),
+                                          onTap: () => ctl.toggle(),
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(16),
+                                            child: _playPauseGlyph(
+                                              snap.isPlaying,
+                                              compactPlayPauseSize,
+                                              playIconColor,
                                             ),
                                           ),
                                         ),
+                                      ),
 
-                                        // Skip Next
-                                        IconButton(
-                                          tooltip: ref.tr('next_video'),
-                                          icon: SkipNextIcon(
-                                            size: compactSkipSize,
-                                            color: transportArrowColor,
-                                          ),
-                                          onPressed: () => ctl.playNext(),
+                                      // Skip Next
+                                      IconButton(
+                                        tooltip: ref.tr('next_video'),
+                                        icon: SkipNextIcon(
+                                          size: compactSkipSize,
+                                          color: transportArrowColor,
                                         ),
+                                        onPressed: () => ctl.playNext(),
+                                      ),
 
-                                        // Repeat
-                                        IconButton(
-                                          tooltip: q.repeat == 'one'
-                                              ? ref.tr('repeat_one')
-                                              : (q.repeat == 'off'
-                                                    ? ref.tr('repeat_off')
-                                                    : ref.tr('repeat_all')),
-                                          icon: RepeatIcon(
-                                            size: 26,
-                                            color: transportArrowColor,
-                                            repeatMode: q.repeat,
-                                          ),
-                                          onPressed: () {
-                                            ref
-                                                .read(queueProvider.notifier)
-                                                .cycleRepeat();
-                                          },
+                                      // Repeat
+                                      IconButton(
+                                        tooltip: q.repeat == 'one'
+                                            ? ref.tr('repeat_one')
+                                            : (q.repeat == 'off'
+                                                  ? ref.tr('repeat_off')
+                                                  : ref.tr('repeat_all')),
+                                        icon: RepeatIcon(
+                                          size: 26,
+                                          color: transportArrowColor,
+                                          repeatMode: q.repeat,
                                         ),
-                                      ],
-                                    ),
+                                        onPressed: () {
+                                          ref
+                                              .read(queueProvider.notifier)
+                                              .cycleRepeat();
+                                        },
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),

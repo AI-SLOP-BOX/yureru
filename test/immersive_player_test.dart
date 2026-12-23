@@ -263,7 +263,7 @@ void main() {
     },
   );
 
-  testWidgets('phone player expands to cinema with an upward swipe', (
+  testWidgets('phone fullscreen button opens cinema and swipe does not', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -272,11 +272,21 @@ void main() {
     container.read(viewingPlayerProvider.notifier).state = true;
     await _settle(tester);
 
-    final controls = find.byKey(const ValueKey('compact-player-expand-swipe'));
-    expect(controls, findsOneWidget);
-    await tester.drag(controls, const Offset(0, -120));
+    final playerSurface = find.byKey(
+      const ValueKey('player-return-to-library-swipe'),
+    );
+    final playerRect = tester.getRect(playerSurface);
+    final gesture = await tester.startGesture(
+      Offset(playerRect.center.dx, playerRect.bottom - 40),
+      kind: ui.PointerDeviceKind.touch,
+    );
+    await gesture.moveBy(const Offset(0, -120));
+    await gesture.up();
     await _settle(tester);
+    expect(container.read(cinemaModeProvider), isFalse);
 
+    await tester.tap(find.byIcon(Icons.fullscreen_rounded));
+    await _settle(tester);
     expect(container.read(cinemaModeProvider), isTrue);
     expect(tester.takeException(), isNull);
   });
@@ -308,7 +318,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('phone fullscreen shortcut is hidden and more remains visible', (
+  testWidgets('phone fullscreen and more buttons do not overlap', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -318,8 +328,10 @@ void main() {
     await _settle(tester);
 
     final more = find.byIcon(Icons.more_vert_rounded);
-    expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
+    final fullscreen = find.byIcon(Icons.fullscreen_rounded);
+    expect(fullscreen, findsOneWidget);
     expect(more, findsOneWidget);
+    expect(tester.getRect(fullscreen).overlaps(tester.getRect(more)), isFalse);
     expect(tester.takeException(), isNull);
   });
 
@@ -525,7 +537,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('swiping upward from the bottom edge expands phone player', (
+  testWidgets('swiping upward from the bottom edge does not expand player', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -539,7 +551,7 @@ void main() {
     await gesture.up();
     await _settle(tester);
 
-    expect(container.read(cinemaModeProvider), isTrue);
+    expect(container.read(cinemaModeProvider), isFalse);
     expect(tester.takeException(), isNull);
   });
 

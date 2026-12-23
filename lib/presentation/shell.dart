@@ -1633,9 +1633,37 @@ class _AppShellState extends ConsumerState<AppShell>
                     children: [
                       Positioned.fill(
                         child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 140),
-                          switchInCurve: Curves.easeOut,
-                          switchOutCurve: Curves.easeOut,
+                          duration: const Duration(milliseconds: 260),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          transitionBuilder: (child, animation) {
+                            final isOpeningPlayer =
+                                child.key is ValueKey<String> &&
+                                (child.key! as ValueKey<String>).value
+                                    .startsWith('narrow-player');
+                            if (!isOpeningPlayer) {
+                              return FadeTransition(
+                                opacity: animation,
+                                child: child,
+                              );
+                            }
+                            final easedAnimation = CurvedAnimation(
+                              parent: animation,
+                              curve: Curves.easeOutCubic,
+                              reverseCurve: Curves.easeInCubic,
+                            );
+                            final slide = Tween<Offset>(
+                              begin: const Offset(0, 0.045),
+                              end: Offset.zero,
+                            ).animate(easedAnimation);
+                            return FadeTransition(
+                              opacity: easedAnimation,
+                              child: SlideTransition(
+                                position: slide,
+                                child: child,
+                              ),
+                            );
+                          },
                           child: KeyedSubtree(
                             key: ValueKey(
                               'narrow-${isPlayerMode ? 'player' : nav.name}-${detailId ?? ''}',
