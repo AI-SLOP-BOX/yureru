@@ -1633,7 +1633,7 @@ class _AppShellState extends ConsumerState<AppShell>
                     children: [
                       Positioned.fill(
                         child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 260),
+                          duration: const Duration(milliseconds: 360),
                           switchInCurve: Curves.easeOutCubic,
                           switchOutCurve: Curves.easeInCubic,
                           transitionBuilder: (child, animation) {
@@ -1653,7 +1653,7 @@ class _AppShellState extends ConsumerState<AppShell>
                               reverseCurve: Curves.easeInCubic,
                             );
                             final slide = Tween<Offset>(
-                              begin: const Offset(0, 0.045),
+                              begin: const Offset(0, 0.1),
                               end: Offset.zero,
                             ).animate(easedAnimation);
                             return FadeTransition(
